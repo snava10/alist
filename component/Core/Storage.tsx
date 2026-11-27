@@ -49,6 +49,10 @@ type FirestoreQuerySnapshot = {
 type FirestoreQueryRef = {
   where: (field: string, op: FirestoreWhereOperator, value: unknown) => FirestoreQueryRef;
   get: () => Promise<FirestoreQuerySnapshot>;
+  onSnapshot: (
+    onNext: (snapshot: FirestoreQuerySnapshot) => void,
+    onError?: (error: unknown) => void
+  ) => () => void;
 };
 
 type FirestoreCollectionRef = {
@@ -245,6 +249,35 @@ export async function getItems(
   if (querySnapshot.empty) return [];
 
   return mapQueryDocsToItems(querySnapshot.docs);
+}
+
+/**
+ * Live subscription to a user's items. The snapshot delivered after a
+ * local write already contains that write (latency compensation), so the
+ * list updates as soon as the write lands — no navigation or manual
+ * reload is needed to see a newly added item. Returns the unsubscribe
+ * function. A snapshot that fails to map keeps the previous list: the
+ * error is reported through `onError` instead of clearing the screen.
+ */
+export function subscribeToItems(
+  userId: string,
+  filter: string | null,
+  onItems: (items: AListItem[]) => void,
+  onError?: (error: unknown) => void
+): () => void {
+  const normalizedFilter = normalizeSearchTerm(filter ?? '');
+  let query = getFirestoreClient().collection('Items').where('userId', '==', userId);
+  if (normalizedFilter) {
+    query = query.where('searchIndex', 'array-contains', normalizedFilter);
+  }
+  return query.onSnapshot(
+    (snapshot) => {
+      mapQueryDocsToItems(snapshot.docs).then(onItems, onError);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
 }
 
 /**
