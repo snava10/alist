@@ -86,7 +86,7 @@ appId: com.acorn.alist
 # in SecureStore and a wrapped copy of the Vault Key in the profile;
 # it never stores the master password.
 - tapOn: "Profile"
-- assertVisible: "Backup Old"
+- assertVisible: "Enable biometric unlock"
 - tapOn: "Enable biometric unlock"
 - assertVisible: "Biometric unlock enabled."
 # Lock the vault by leaving the app: backgrounding triggers auto-lock.

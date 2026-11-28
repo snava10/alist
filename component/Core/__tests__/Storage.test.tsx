@@ -11,6 +11,7 @@ import {
   listLegacySources,
   listVaultItemDocuments,
   mergeVaultSnapshot,
+  removeLegacySource,
   removeVaultItem,
   restoreFromFirestore,
   saveVaultItem,
@@ -545,6 +546,60 @@ describe('Storage', () => {
       expect(AsyncStorage.setItem).not.toHaveBeenCalled();
       const untouched = await mockFirestore.collection('Items').doc('u1_legacy').get();
       expect(untouched.data()).toEqual(legacyDoc);
+    });
+  });
+
+  describe('removeLegacySource', () => {
+    it('deletes a Firestore remnant that still holds the listed record', async () => {
+      const record = { name: 'legacy', value: 'abc', timestamp: 1, userId: 'u1', encrypted: false };
+      await mockFirestore.collection('Items').doc('u1_legacy').set(record);
+      await removeLegacySource({ sourceId: 'u1_legacy', kind: 'firestore', record });
+      const gone = await mockFirestore.collection('Items').doc('u1_legacy').get();
+      expect(gone.exists).toBe(false);
+    });
+
+    it('leaves a Firestore remnant whose content changed since listing', async () => {
+      const record = { name: 'legacy', value: 'abc', timestamp: 1, userId: 'u1', encrypted: false };
+      await mockFirestore.collection('Items').doc('u1_legacy').set(record);
+      await mockFirestore
+        .collection('Items')
+        .doc('u1_legacy')
+        .set({ ...record, value: 'new-value' });
+      await removeLegacySource({ sourceId: 'u1_legacy', kind: 'firestore', record });
+      const kept = await mockFirestore.collection('Items').doc('u1_legacy').get();
+      expect(kept.exists).toBe(true);
+      expect(kept.data()?.value).toBe('new-value');
+    });
+
+    it('does nothing when the Firestore remnant is already gone', async () => {
+      const record = { name: 'legacy', value: 'abc', timestamp: 1, userId: 'u1', encrypted: false };
+      await expect(
+        removeLegacySource({ sourceId: 'u1_missing', kind: 'firestore', record })
+      ).resolves.toBeUndefined();
+    });
+
+    it('removes a local entry that still holds the listed raw string', async () => {
+      const raw = JSON.stringify({ name: 'local', value: 'v', timestamp: 1 });
+      (AsyncStorage.multiGet as jest.Mock).mockResolvedValue([['_ali_local', raw]]);
+      await removeLegacySource({ sourceId: '_ali_local', kind: 'local', record: raw });
+      expect(AsyncStorage.removeItem).toHaveBeenCalledWith('_ali_local');
+    });
+
+    it('leaves a local entry whose raw string changed since listing', async () => {
+      const raw = JSON.stringify({ name: 'local', value: 'v', timestamp: 1 });
+      (AsyncStorage.multiGet as jest.Mock).mockResolvedValue([
+        ['_ali_local', JSON.stringify({ name: 'local', value: 'changed', timestamp: 1 })],
+      ]);
+      await removeLegacySource({ sourceId: '_ali_local', kind: 'local', record: raw });
+      expect(AsyncStorage.removeItem).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when the local entry is already gone', async () => {
+      (AsyncStorage.multiGet as jest.Mock).mockResolvedValue([['_ali_local', null]]);
+      await expect(
+        removeLegacySource({ sourceId: '_ali_local', kind: 'local', record: 'raw' })
+      ).resolves.toBeUndefined();
+      expect(AsyncStorage.removeItem).not.toHaveBeenCalled();
     });
   });
 });

@@ -83,24 +83,25 @@ describe('runMigration integration: old RSA encryption to the vault', () => {
       ])
     );
 
-    // The legacy originals are untouched by the migration.
-    const stillFirst = await mockFirestore
+    // Each successfully migrated remnant is deleted, so a later
+    // run does not list it again.
+    const goneFirst = await mockFirestore
       .collection('Items')
       .doc(legacyDocId(USER_ID, 'Email account'))
       .get();
-    expect(stillFirst.data()).toEqual(first);
-    const stillSecond = await mockFirestore
+    expect(goneFirst.exists).toBe(false);
+    const goneSecond = await mockFirestore
       .collection('Items')
       .doc(legacyDocId(USER_ID, 'Bank login'))
       .get();
-    expect(stillSecond.data()).toEqual(second);
+    expect(goneSecond.exists).toBe(false);
 
-    // Re-running the migration (kill/restart) migrates nothing twice:
-    // the migratedFrom dedupe makes the second run a no-op for these.
+    // Re-running the migration (kill/restart) finds no legacy
+    // sources left and migrates nothing twice.
     const rerun = await runMigration(USER_ID, vaultKey);
     expect(rerun).toEqual({
-      legacyTotal: 2,
-      migrated: 2,
+      legacyTotal: 0,
+      migrated: 0,
       quarantined: 0,
       pending: 0,
       quarantinedItems: [],
@@ -129,16 +130,24 @@ describe('migrateLegacyItems with a fake store', () => {
     sources: LegacySourceItem[],
     options: {
       hasKeys?: boolean;
+      hasKeysError?: boolean;
       vaultDocs?: VaultItemDocument[];
       failSave?: boolean;
+      failRemoveLegacy?: boolean;
       decrypt?: (ciphertext: string) => Promise<string>;
     } = {}
-  ): { deps: MigrationDeps; store: Map<string, VaultItemDocument>; removed: string[] } {
+  ): {
+    deps: MigrationDeps;
+    store: Map<string, VaultItemDocument>;
+    removed: string[];
+    removedLegacy: string[];
+  } {
     const store = new Map<string, VaultItemDocument>();
     for (const doc of options.vaultDocs ?? []) {
       store.set(doc.id, doc);
     }
     const removed: string[] = [];
+    const removedLegacy: string[] = [];
     const buildDocument = (input: SaveVaultItemInput): VaultItemDocument => {
       const id = newItemId();
       const encrypted = encryptVaultItem(vaultKey, id, 1, input.name, input.value);
@@ -156,7 +165,12 @@ describe('migrateLegacyItems with a fake store', () => {
     };
     const deps: MigrationDeps = {
       listLegacySources: async () => sources,
-      hasLegacyKeys: async () => options.hasKeys ?? true,
+      hasLegacyKeys: async () => {
+        if (options.hasKeysError) {
+          throw new Error('key store unavailable');
+        }
+        return options.hasKeys ?? true;
+      },
       listVaultItemDocuments: async () => ({
         documents: [...store.values()],
         malformedDocIds: [],
@@ -184,9 +198,15 @@ describe('migrateLegacyItems with a fake store', () => {
         store.delete(id);
         removed.push(id);
       },
+      removeLegacySource: async (source: LegacySourceItem) => {
+        removedLegacy.push(source.sourceId);
+        if (options.failRemoveLegacy) {
+          throw new Error('remnant delete unavailable');
+        }
+      },
       decryptVaultItem: (document: VaultItemDocument) => decryptVaultItem(vaultKey, document),
     };
-    return { deps, store, removed };
+    return { deps, store, removed, removedLegacy };
   }
 
   function assertAccounting(report: {
@@ -218,7 +238,7 @@ describe('migrateLegacyItems with a fake store', () => {
         stripSourceDocId(duplicates[1] as Record<string, unknown>)
       ),
     ];
-    const { deps, store } = makeFakeDeps(sources);
+    const { deps, store, removedLegacy } = makeFakeDeps(sources);
     const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
     expect(report).toEqual({
       legacyTotal: 4,
@@ -231,9 +251,18 @@ describe('migrateLegacyItems with a fake store', () => {
     expect(store.size).toBe(4);
     const values = [...store.values()].map((doc) => decryptVaultItem(vaultKey, doc).value);
     expect(values.sort()).toEqual(['plain-value', 'rsa-value', 'same', 'same']);
+    // Every migrated source's remnant is removed, duplicates included.
+    expect(removedLegacy.sort()).toEqual(
+      [
+        legacyDocId(USER_ID, 'secret'),
+        legacyDocId(USER_ID, 'plain'),
+        duplicates[0]?.sourceDocId,
+        duplicates[1]?.sourceDocId,
+      ].sort()
+    );
   });
 
-  it('quarantines corrupt, missing-timestamp, and foreign-key items without hiding the rest', async () => {
+  it('quarantines corrupt and foreign-key items without hiding the rest, and migrates items missing a timestamp', async () => {
     const good = await rsaEncryptedRecord('good', 'good-value', USER_ID, 100);
     const corrupt = corruptBase64Record('corrupt', USER_ID, 100);
     const missing = missingTimestampRecord('missing', 'v', USER_ID);
@@ -244,19 +273,99 @@ describe('migrateLegacyItems with a fake store', () => {
       firestoreSource(legacyDocId(USER_ID, 'missing'), missing),
       firestoreSource(legacyDocId(USER_ID, 'foreign'), foreign),
     ];
-    const { deps } = makeFakeDeps(sources);
+    const { deps, store, removedLegacy } = makeFakeDeps(sources);
     const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
     expect(report.legacyTotal).toBe(4);
-    expect(report.migrated).toBe(1);
-    expect(report.quarantined).toBe(3);
+    expect(report.migrated).toBe(2);
+    expect(report.quarantined).toBe(2);
     expect(report.pending).toBe(0);
     assertAccounting(report);
     expect(report.quarantinedItems.map((item) => item.reason).sort()).toEqual([
       'malformed-document',
-      'malformed-document',
       'undecryptable',
     ]);
     expect(report.quarantinedItems.every((item) => item.legacyDocId !== '')).toBe(true);
+    // The missing-timestamp item migrates with a fallback timestamp
+    // and its remnant is removed, like the good item's.
+    const migratedValues = [...store.values()].map((doc) => decryptVaultItem(vaultKey, doc).value);
+    expect(migratedValues.sort()).toEqual(['good-value', 'v']);
+    expect(removedLegacy.sort()).toEqual(
+      [legacyDocId(USER_ID, 'good'), legacyDocId(USER_ID, 'missing')].sort()
+    );
+  });
+
+  it('migrates legacy documents with unknown extra fields and without the encrypted flag', async () => {
+    const plain = plaintextRecord('plain', 'plain-value', USER_ID, 200);
+    delete plain.encrypted;
+    const withExtra = {
+      ...plaintextRecord('extra', 'extra-value', USER_ID, 300),
+      unexpectedField: 'ignored',
+      anotherOne: 42,
+    };
+    const sources = [
+      firestoreSource(legacyDocId(USER_ID, 'plain'), plain),
+      firestoreSource(legacyDocId(USER_ID, 'extra'), withExtra),
+    ];
+    const { deps, store, removedLegacy } = makeFakeDeps(sources);
+    const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+    expect(report).toEqual({
+      legacyTotal: 2,
+      migrated: 2,
+      quarantined: 0,
+      pending: 0,
+      quarantinedItems: [],
+    });
+    assertAccounting(report);
+    expect(store.size).toBe(2);
+    expect(removedLegacy.sort()).toEqual(
+      [legacyDocId(USER_ID, 'plain'), legacyDocId(USER_ID, 'extra')].sort()
+    );
+  });
+
+  it('treats a flag-less base64-shaped value as ciphertext, not plaintext', async () => {
+    const record = plaintextRecord(
+      'shaped',
+      Buffer.from('not-ciphertext').toString('base64'),
+      USER_ID,
+      100
+    );
+    delete record.encrypted;
+    const { deps, store, removedLegacy } = makeFakeDeps([
+      firestoreSource(legacyDocId(USER_ID, 'shaped'), record),
+    ]);
+    const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+    expect(report.migrated).toBe(0);
+    expect(report.quarantined).toBe(1);
+    expect(report.pending).toBe(0);
+    expect(report.quarantinedItems[0]?.reason).toBe('undecryptable');
+    expect(store.size).toBe(0);
+    expect(removedLegacy).toEqual([]);
+  });
+
+  it('logs the quarantine reason and failing fields, never values', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const nameless: Record<string, unknown> = {
+        value: 'v',
+        timestamp: 1,
+        userId: USER_ID,
+        encrypted: false,
+      };
+      const foreign = await foreignKeyRecord('foreign', 'secret', USER_ID, 100);
+      const { deps } = makeFakeDeps([
+        firestoreSource(legacyDocId(USER_ID, 'nameless'), nameless),
+        firestoreSource(legacyDocId(USER_ID, 'foreign'), foreign),
+      ]);
+      const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+      expect(report.quarantined).toBe(2);
+      const warned = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
+      expect(warned).toContain('malformed-document');
+      expect(warned).toContain('name');
+      expect(warned).toContain('undecryptable');
+      expect(warned).not.toContain('secret');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('migrates local entries, quarantines malformed JSON and foreign owners, and attributes ownerless entries', async () => {
@@ -293,23 +402,96 @@ describe('migrateLegacyItems with a fake store', () => {
     expect(store.size).toBe(2);
   });
 
-  it('keeps everything pending on a non-originating device and writes nothing', async () => {
+  it('quarantines ciphertext without keys, migrates plaintext, and never attempts a decrypt', async () => {
     const encrypted = await rsaEncryptedRecord('secret', 'rsa-value', USER_ID, 100);
+    const plain = plaintextRecord('plain', 'plain-value', USER_ID, 200);
+    let decryptCalls = 0;
     const { deps, store } = makeFakeDeps(
-      [firestoreSource(legacyDocId(USER_ID, 'secret'), encrypted)],
+      [
+        firestoreSource(legacyDocId(USER_ID, 'secret'), encrypted),
+        firestoreSource(legacyDocId(USER_ID, 'plain'), plain),
+      ],
       {
         hasKeys: false,
+        decrypt: async () => {
+          decryptCalls += 1;
+          throw new Error('decrypt must not run without keys');
+        },
       }
     );
     const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+    expect(report.legacyTotal).toBe(2);
+    expect(report.migrated).toBe(1);
+    expect(report.quarantined).toBe(1);
+    // Pending must reach zero: nothing here can succeed on a retry.
+    expect(report.pending).toBe(0);
+    assertAccounting(report);
+    expect(report.quarantinedItems.map((item) => item.reason)).toEqual(['undecryptable']);
+    expect(decryptCalls).toBe(0);
+    expect(store.size).toBe(1);
+    const migrated = [...store.values()].map((doc) => decryptVaultItem(vaultKey, doc).value);
+    expect(migrated).toEqual(['plain-value']);
+  });
+
+  it('counts already-migrated sources as migrated on a device without legacy keys', async () => {
+    const record = await rsaEncryptedRecord('secret', 'rsa-value', USER_ID, 100);
+    const sourceId = legacyDocId(USER_ID, 'secret');
+    const existingId = newItemId();
+    const encrypted = encryptVaultItem(vaultKey, existingId, 1, 'secret', 'rsa-value');
+    const existing = {
+      id: existingId,
+      userId: USER_ID,
+      ...encrypted,
+      algorithm: 'xchacha20-poly1305',
+      schemaVersion: 2,
+      version: 1,
+      createdAt: 100,
+      updatedAt: 100,
+      migratedFrom: sourceId,
+    } as VaultItemDocument;
+    const { deps, store } = makeFakeDeps([firestoreSource(sourceId, record)], {
+      hasKeys: false,
+      vaultDocs: [existing],
+    });
+    const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
     expect(report).toEqual({
       legacyTotal: 1,
-      migrated: 0,
+      migrated: 1,
       quarantined: 0,
-      pending: 1,
+      pending: 0,
       quarantinedItems: [],
     });
-    expect(store.size).toBe(0);
+    expect(store.size).toBe(1);
+  });
+
+  it('keeps deduped items migrated and the rest pending when the key check throws', async () => {
+    const record = await rsaEncryptedRecord('secret', 'rsa-value', USER_ID, 100);
+    const sourceId = legacyDocId(USER_ID, 'secret');
+    const existingId = newItemId();
+    const encrypted = encryptVaultItem(vaultKey, existingId, 1, 'secret', 'rsa-value');
+    const existing = {
+      id: existingId,
+      userId: USER_ID,
+      ...encrypted,
+      algorithm: 'xchacha20-poly1305',
+      schemaVersion: 2,
+      version: 1,
+      createdAt: 100,
+      updatedAt: 100,
+      migratedFrom: sourceId,
+    } as VaultItemDocument;
+    const fresh = await rsaEncryptedRecord('fresh', 'fresh-value', USER_ID, 200);
+    const { deps, store } = makeFakeDeps(
+      [firestoreSource(sourceId, record), firestoreSource(legacyDocId(USER_ID, 'fresh'), fresh)],
+      { hasKeysError: true, vaultDocs: [existing] }
+    );
+    const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+    expect(report.legacyTotal).toBe(2);
+    expect(report.migrated).toBe(1);
+    expect(report.quarantined).toBe(0);
+    expect(report.pending).toBe(1);
+    assertAccounting(report);
+    expect(store.size).toBe(1);
   });
 
   it('quarantines and removes a write that fails read-back verification', async () => {
@@ -319,7 +501,7 @@ describe('migrateLegacyItems with a fake store', () => {
         await rsaEncryptedRecord('secret', 'rsa-value', USER_ID, 100)
       ),
     ];
-    const { deps, store, removed } = makeFakeDeps(sources);
+    const { deps, store, removed, removedLegacy } = makeFakeDeps(sources);
     let savedId: string | null = null;
     const originalSave = deps.saveVaultItem;
     deps.saveVaultItem = async (input: SaveVaultItemInput) => {
@@ -342,6 +524,9 @@ describe('migrateLegacyItems with a fake store', () => {
     expect(report.quarantinedItems[0]?.reason).toBe('verify-failed');
     expect(removed).toEqual(savedId ? [savedId] : []);
     expect(store.size).toBe(0);
+    // The failed write removed the vault doc, but the legacy source
+    // was never verified, so its remnant stays for a later run.
+    expect(removedLegacy).toEqual([]);
   });
 
   it('counts a failed save as pending, not quarantined', async () => {
@@ -351,7 +536,7 @@ describe('migrateLegacyItems with a fake store', () => {
         await rsaEncryptedRecord('secret', 'rsa-value', USER_ID, 100)
       ),
     ];
-    const { deps } = makeFakeDeps(sources, { failSave: true });
+    const { deps, removedLegacy } = makeFakeDeps(sources, { failSave: true });
     const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
     expect(report).toEqual({
       legacyTotal: 1,
@@ -360,6 +545,31 @@ describe('migrateLegacyItems with a fake store', () => {
       pending: 1,
       quarantinedItems: [],
     });
+    expect(removedLegacy).toEqual([]);
+  });
+
+  it('still counts an item migrated when remnant deletion fails', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const sources = [
+        firestoreSource(
+          legacyDocId(USER_ID, 'secret'),
+          await rsaEncryptedRecord('secret', 'rsa-value', USER_ID, 100)
+        ),
+      ];
+      const { deps, removedLegacy } = makeFakeDeps(sources, { failRemoveLegacy: true });
+      const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+      expect(report).toEqual({
+        legacyTotal: 1,
+        migrated: 1,
+        quarantined: 0,
+        pending: 0,
+        quarantinedItems: [],
+      });
+      expect(removedLegacy).toEqual([legacyDocId(USER_ID, 'secret')]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('does not re-migrate items already present via migratedFrom', async () => {
@@ -380,13 +590,16 @@ describe('migrateLegacyItems with a fake store', () => {
         migratedFrom: sourceId,
       } as VaultItemDocument;
     })();
-    const { deps, store } = makeFakeDeps([firestoreSource(sourceId, record)], {
+    const { deps, store, removedLegacy } = makeFakeDeps([firestoreSource(sourceId, record)], {
       vaultDocs: [existing],
     });
     const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
     expect(report.migrated).toBe(1);
     expect(report.quarantined).toBe(0);
     expect(store.size).toBe(1);
+    // Dedupe counts the item migrated and retries removing its
+    // remnant through the guarded remover.
+    expect(removedLegacy).toEqual([sourceId]);
   });
 
   it('migrates an oversized plaintext value and an empty value', async () => {

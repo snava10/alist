@@ -32,6 +32,14 @@ export default function ProfileScreen({ route }: any) {
   const navigation = useNavigation<NavigationType>();
   const vault = useVaultContextOptional();
 
+  const migrationReport = vault?.migrationReport;
+  // The legacy plaintext export was a safety net while migration was
+  // incomplete. Hide the Export section once migration reports no
+  // pending items; it stays visible while migration has not run,
+  // failed, or still has pending items. This reads the report the
+  // provider already exposes; no vault or migration logic changes.
+  const showLegacyExport = !migrationReport || migrationReport.pending > 0;
+
   Object.values(BackupCadence).map((i) => {
     if (i === BackupCadence.INSTANT) {
       return {
@@ -100,39 +108,43 @@ export default function ProfileScreen({ route }: any) {
               alignItems: 'center',
             }}
           >
-            <View
-              style={{
-                flexDirection: 'row',
-                backgroundColor: '#f0f0f0',
-                width: 350,
-                borderRadius: 8,
-                padding: 10,
-                height: 70,
-                alignContent: 'space-between',
-              }}
-            >
-              <View style={{ flex: 0.5, justifyContent: 'center' }}>
-                <Text style={globalStyles.profileTextLabel}>Export</Text>
-              </View>
-              <View style={{ flex: 0.5, justifyContent: 'center' }}>
-                <Pressable
-                  disabled={isExporting}
-                  style={[globalStyles.button, globalStyles.button.primary.main]}
-                  onPress={() => {
-                    setShowExportModal(true);
+            {showLegacyExport ? (
+              <>
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    backgroundColor: '#f0f0f0',
+                    width: 350,
+                    borderRadius: 8,
+                    padding: 10,
+                    height: 70,
+                    alignContent: 'space-between',
                   }}
                 >
-                  <Text style={globalStyles.button.text.default}>Backup Old</Text>
-                </Pressable>
-              </View>
-            </View>
-            {exportStatus ? (
-              <Text
-                testID="export-status"
-                style={{ marginTop: 10, fontSize: 14, textAlign: 'center' }}
-              >
-                {exportStatus}
-              </Text>
+                  <View style={{ flex: 0.5, justifyContent: 'center' }}>
+                    <Text style={globalStyles.profileTextLabel}>Export</Text>
+                  </View>
+                  <View style={{ flex: 0.5, justifyContent: 'center' }}>
+                    <Pressable
+                      disabled={isExporting}
+                      style={[globalStyles.button, globalStyles.button.primary.main]}
+                      onPress={() => {
+                        setShowExportModal(true);
+                      }}
+                    >
+                      <Text style={globalStyles.button.text.default}>Backup Old</Text>
+                    </Pressable>
+                  </View>
+                </View>
+                {exportStatus ? (
+                  <Text
+                    testID="export-status"
+                    style={{ marginTop: 10, fontSize: 14, textAlign: 'center' }}
+                  >
+                    {exportStatus}
+                  </Text>
+                ) : null}
+              </>
             ) : null}
             {vault && vault.locked === false ? (
               <View style={{ marginTop: 16, alignItems: 'center' }}>
@@ -308,7 +320,7 @@ export default function ProfileScreen({ route }: any) {
       ) : (
         <></>
       )}
-      {isLoggedIn && showExportModal ? (
+      {isLoggedIn && showExportModal && showLegacyExport ? (
         <ConfirmationModal
           message="This will save all your items to a file in plain text. Anyone who can open the file can read them. The file will stay on your phone until you delete it. Do not email, upload, or share it. Delete it from Files and Trash after importing. Do you wish to proceed?"
           item={null}

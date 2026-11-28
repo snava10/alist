@@ -190,31 +190,31 @@ export function validateLocalItem(data: unknown) {
 // FirestoreItemContract, the legacy `value` is NOT required to be
 // base64: plaintext legacy values are arbitrary user text, and only
 // RSA-ciphertext values (encrypted === true) must be base64-shaped —
-// the migration job enforces that distinction per item. Everything
-// else mirrors the strict legacy shape: a missing timestamp or an
-// unknown field is malformed, never guessed at.
+// the migration job enforces that distinction per item. These
+// contracts are deliberately lenient about the rest: a missing
+// timestamp falls back to now, and unknown fields are stripped,
+// because old documents were written by several app versions and
+// neither gap makes the name/value unreadable. A missing name, a
+// non-string value, or a missing owner (Firestore) is still
+// malformed, never guessed at.
 
-export const LegacyFirestoreItemContract = z
-  .object({
-    name: z.string().min(1),
-    value: z.string(),
-    timestamp: z.number(),
-    userId: z.string().min(1),
-    encrypted: z.boolean().optional(),
-    searchIndex: z.array(z.string().min(1)).optional(),
-  })
-  .strict();
+export const LegacyFirestoreItemContract = z.object({
+  name: z.string().min(1),
+  value: z.string(),
+  timestamp: z.number().optional(),
+  userId: z.string().min(1),
+  encrypted: z.boolean().optional(),
+  searchIndex: z.array(z.string()).optional(),
+});
 
-export const LegacyLocalItemContract = z
-  .object({
-    name: z.string().min(1),
-    value: z.string(),
-    timestamp: z.number(),
-    userId: z.string().min(1).optional(),
-    encrypted: z.boolean().optional(),
-    searchIndex: z.array(z.string().min(1)).optional(),
-  })
-  .strict();
+export const LegacyLocalItemContract = z.object({
+  name: z.string().min(1),
+  value: z.string(),
+  timestamp: z.number().optional(),
+  userId: z.string().min(1).optional(),
+  encrypted: z.boolean().optional(),
+  searchIndex: z.array(z.string()).optional(),
+});
 
 export function validateLegacyFirestoreItem(data: unknown) {
   return LegacyFirestoreItemContract.parse(data);

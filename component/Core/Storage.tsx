@@ -580,3 +580,44 @@ export async function listLegacySources(userId: string): Promise<LegacySourceIte
   ]);
   return [...firestoreSources, ...localSources];
 }
+
+function isSameLegacyRecord(current: FirestoreDocData | undefined, expected: unknown): boolean {
+  if (!current || typeof expected !== 'object' || expected === null) {
+    return false;
+  }
+  const record = expected as Record<string, unknown>;
+  return (
+    current.name === record.name &&
+    current.value === record.value &&
+    current.timestamp === record.timestamp &&
+    current.userId === record.userId
+  );
+}
+
+/**
+ * Deletes one legacy remnant after it has been migrated and verified,
+ * but only if it still holds exactly the record that was listed for
+ * migration. A missing remnant is already gone (a no-op); a remnant
+ * whose content changed since listing is left alone, so a concurrent
+ * edit from another device is never destroyed. Quarantined and
+ * pending sources must never be passed here.
+ */
+export async function removeLegacySource(source: LegacySourceItem): Promise<void> {
+  if (source.kind === 'firestore') {
+    const doc = await getFirestoreClient().collection('Items').doc(source.sourceId).get();
+    if (!doc.exists) {
+      return;
+    }
+    if (!isSameLegacyRecord(doc.data(), source.record)) {
+      return;
+    }
+    await getFirestoreClient().collection('Items').doc(source.sourceId).delete();
+    return;
+  }
+  const entries = await AsyncStorage.multiGet([source.sourceId]);
+  const current = entries[0]?.[1] ?? null;
+  if (current === null || typeof source.record !== 'string' || current !== source.record) {
+    return;
+  }
+  await AsyncStorage.removeItem(source.sourceId);
+}

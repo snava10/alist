@@ -7,6 +7,7 @@ import {
   getVaultItemDocument as getVaultItemDocumentReal,
   listLegacySources as listLegacySourcesReal,
   listVaultItemDocuments as listVaultItemDocumentsReal,
+  removeLegacySource as removeLegacySourceReal,
   removeVaultItem as removeVaultItemReal,
   saveVaultItem as saveVaultItemReal,
   VaultLockedError,
@@ -21,15 +22,26 @@ import { decryptVaultItem as decryptVaultItemReal, VAULT_KEY_LENGTH } from './Va
  * returned by `doc.data()`, or an AsyncStorage entry as a raw string.
  * Every source is validated, decrypted, re-encrypted, and verified
  * independently — one bad item is quarantined and never hides the
- * rest. Originals are never modified or deleted, so a failed or
- * interrupted run can simply run again; `migratedFrom` dedupes
- * completed items. The report always satisfies the accounting
- * invariant `legacyTotal = migrated + quarantined + pending`, and
- * carries counts only — never names or values.
+ * rest. After a source is verified in the vault, its legacy remnant
+ * is deleted (only if unchanged since listing), so a later run does
+ * not list it again; `migratedFrom` dedupes completed items whose
+ * remnant deletion failed. A failed or interrupted run can simply
+ * run again. Quarantined and pending sources are never deleted. The
+ * report always satisfies the accounting invariant
+ * `legacyTotal = migrated + quarantined + pending`, and carries
+ * counts only — never names or values.
  *
- * The job runs only on the originating device (the device holding
- * the legacy RSA private key). Any other device reports every source
- * as pending and writes nothing.
+ * Whether a source needs the legacy RSA key depends on the source:
+ * plaintext sources migrate on any device, and sources already in
+ * the vault (by `migratedFrom`) count as migrated on any device.
+ * Only RSA ciphertext needs this device to hold the legacy key pair;
+ * without it, ciphertext is quarantined as undecryptable on this
+ * device (the original is untouched, and a later run on the
+ * originating device re-evaluates it from scratch). `pending` is
+ * reserved for genuinely retryable failures — a failed write, an
+ * unreadable vault listing, or a key check that threw — so a
+ * completed run with nothing retryable left reports pending 0 even
+ * when some items could not migrate here.
  */
 
 export type MigrationDeps = {
@@ -43,10 +55,25 @@ export type MigrationDeps = {
   saveVaultItem: (input: SaveVaultItemInput) => Promise<VaultItem>;
   getVaultItemDocument: (id: string) => Promise<VaultItemDocument | null>;
   removeVaultItem: (id: string) => Promise<void>;
+  removeLegacySource: (source: LegacySourceItem) => Promise<void>;
   decryptVaultItem: (document: VaultItemDocument) => { name: string; value: string };
 };
 
 type SourceOutcome = 'migrated' | 'quarantined' | 'pending';
+
+/**
+ * Deletes a migrated source's legacy remnant. Best-effort: the item
+ * is already verified in the vault, so a failed delete must neither
+ * un-migrate it nor fail the run. A later run retries the delete
+ * through the same guarded remover.
+ */
+async function removeRemnant(source: LegacySourceItem, deps: MigrationDeps): Promise<void> {
+  try {
+    await deps.removeLegacySource(source);
+  } catch {
+    console.warn(`Legacy remnant could not be removed for "${source.sourceId}".`);
+  }
+}
 
 function requireVaultKey(vaultKey: Uint8Array | null | undefined): void {
   if (!(vaultKey instanceof Uint8Array) || vaultKey.length !== VAULT_KEY_LENGTH) {
@@ -54,16 +81,35 @@ function requireVaultKey(vaultKey: Uint8Array | null | undefined): void {
   }
 }
 
+/** Field paths from a Zod validation error, if any. Field names only. */
+function zodFieldPaths(error: unknown): string | undefined {
+  const issues = (error as { issues?: Array<{ path?: Array<string | number> }> })?.issues;
+  if (!issues) {
+    return undefined;
+  }
+  const paths = issues.map((issue) => (issue.path ?? []).join('.')).filter((path) => path !== '');
+  return paths.length > 0 ? paths.join(',') : undefined;
+}
+
 async function migrateOneSource(
   userId: string,
   source: LegacySourceItem,
   deps: MigrationDeps,
-  report: MigrationReport
+  report: MigrationReport,
+  hasKeys: boolean
 ): Promise<SourceOutcome> {
   const at = Date.now();
-  const quarantine = (reason: string): SourceOutcome => {
+  const quarantine = (reason: string, detail?: string): SourceOutcome => {
     report.quarantined += 1;
     report.quarantinedItems.push({ legacyDocId: source.sourceId, reason, at });
+    // Reason and field detail only: never a name, value, or document
+    // content. Without this, a quarantined item is undiagnosable from
+    // logs — the report carries counts, not causes.
+    if (detail !== undefined) {
+      console.warn('Legacy item quarantined.', reason, detail);
+    } else {
+      console.warn('Legacy item quarantined.', reason);
+    }
     return 'quarantined';
   };
 
@@ -71,54 +117,71 @@ async function migrateOneSource(
   let parsed: {
     name: string;
     value: string;
-    timestamp: number;
+    timestamp?: number | undefined;
     userId?: string | undefined;
     encrypted?: boolean | undefined;
   };
   if (source.kind === 'firestore') {
     try {
       parsed = validateLegacyFirestoreItem(source.record);
-    } catch {
-      return quarantine('malformed-document');
+    } catch (error) {
+      return quarantine('malformed-document', zodFieldPaths(error));
     }
     if (parsed.userId !== userId) {
       return quarantine('owner-mismatch');
     }
   } else {
     if (typeof source.record !== 'string') {
-      return quarantine('malformed-legacy-entry');
+      return quarantine('malformed-legacy-entry', 'not-a-string');
     }
     let decoded: unknown;
     try {
       decoded = JSON.parse(source.record);
     } catch {
-      return quarantine('malformed-legacy-entry');
+      return quarantine('malformed-legacy-entry', 'invalid-json');
     }
     try {
       parsed = validateLegacyLocalItem(decoded);
-    } catch {
-      return quarantine('malformed-legacy-entry');
+    } catch (error) {
+      return quarantine('malformed-legacy-entry', zodFieldPaths(error));
     }
     if (parsed.userId !== undefined && parsed.userId !== userId) {
       return quarantine('owner-mismatch');
     }
   }
 
+  // A missing timestamp falls back to now: the name/value are
+  // readable, and the vault needs a timestamp, not the original one.
+  const timestamp = parsed.timestamp ?? Date.now();
+
   // ── Resolve the plaintext value. ──
-  // Plaintext stays plaintext. Anything else is RSA ciphertext: it
-  // must be base64-shaped, and must decrypt with this device's keys.
-  // A local entry without the encrypted flag predates the flag and
-  // is plaintext, matching the legacy local reader; a Firestore
-  // document without the flag was always written encrypted, so it
-  // takes the ciphertext path.
+  // Plaintext stays plaintext. RSA ciphertext must be base64-shaped,
+  // and must decrypt with this device's keys. A document without the
+  // encrypted flag takes the ciphertext path only when its value is
+  // base64-shaped: a value that is not base64-shaped cannot be RSA
+  // ciphertext, so it is plaintext left over from before the flag
+  // existed. A local entry without the flag is likewise plaintext.
   let value: string;
   if (parsed.encrypted === false) {
+    value = parsed.value;
+  } else if (
+    parsed.encrypted === undefined &&
+    source.kind === 'firestore' &&
+    !isBase64Encoded(parsed.value)
+  ) {
     value = parsed.value;
   } else if (parsed.encrypted === true || source.kind === 'firestore') {
     if (!isBase64Encoded(parsed.value)) {
       return quarantine(
         source.kind === 'firestore' ? 'malformed-document' : 'malformed-legacy-entry'
       );
+    }
+    if (!hasKeys) {
+      // This device cannot decrypt this ciphertext, and no retry
+      // here will change that: the key pair is per-device and is
+      // never fetched from anywhere. Quarantine it (original kept)
+      // instead of reporting it pending forever.
+      return quarantine('undecryptable');
     }
     try {
       value = await deps.decryptLegacyValue(parsed.value);
@@ -137,7 +200,7 @@ async function migrateOneSource(
     saved = await deps.saveVaultItem({
       name: parsed.name,
       value,
-      timestamp: parsed.timestamp,
+      timestamp,
       migratedFrom: source.sourceId,
     });
   } catch {
@@ -168,6 +231,9 @@ async function migrateOneSource(
     return quarantine('verify-failed');
   }
 
+  // Only now, with the vault write verified, is the legacy remnant
+  // removed, so it cannot show up in a later run.
+  await removeRemnant(source, deps);
   report.migrated += 1;
   return 'migrated';
 }
@@ -190,22 +256,10 @@ export async function migrateLegacyItems(
     return report;
   }
 
-  // Originating-device gate: without this device's legacy keys,
-  // nothing can be decrypted, so everything stays pending and
-  // nothing is written. A failed key check fails the same way.
-  let hasKeys = false;
-  try {
-    hasKeys = await deps.hasLegacyKeys();
-  } catch {
-    hasKeys = false;
-  }
-  if (!hasKeys) {
-    report.pending = sources.length;
-    return report;
-  }
-
-  // The vault listing backs `migratedFrom` dedupe. If it cannot be
-  // read, writing could duplicate items, so everything stays pending.
+  // The vault listing backs `migratedFrom` dedupe and is read
+  // first, so sources already in the vault count as migrated even
+  // when this device holds no legacy keys. If it cannot be read,
+  // writing could duplicate items, so everything stays pending.
   let alreadyMigrated: Set<string>;
   try {
     const { documents } = await deps.listVaultItemDocuments();
@@ -219,13 +273,43 @@ export async function migrateLegacyItems(
     return report;
   }
 
+  // The key check only gates RSA decryption, per item, inside
+  // migrateOneSource. A key check that throws is transient: sources
+  // already in the vault still count as migrated, and the rest stay
+  // pending for a later run. A definitive "no keys" is not an error
+  // and does not make everything pending.
+  let hasKeys: boolean | null;
+  try {
+    hasKeys = await deps.hasLegacyKeys();
+  } catch {
+    hasKeys = null;
+  }
+  if (hasKeys === null) {
+    for (const source of sources) {
+      if (alreadyMigrated.has(source.sourceId)) {
+        report.migrated += 1;
+      } else {
+        report.pending += 1;
+      }
+    }
+    return report;
+  }
+
   const migratedThisRun = new Set<string>();
   for (const source of sources) {
-    if (alreadyMigrated.has(source.sourceId) || migratedThisRun.has(source.sourceId)) {
+    if (alreadyMigrated.has(source.sourceId)) {
+      // Already in the vault from an earlier run: retry removing
+      // the remnant (guarded by the remover against concurrent
+      // edits), then count it migrated either way.
+      await removeRemnant(source, deps);
       report.migrated += 1;
       continue;
     }
-    const outcome = await migrateOneSource(userId, source, deps, report);
+    if (migratedThisRun.has(source.sourceId)) {
+      report.migrated += 1;
+      continue;
+    }
+    const outcome = await migrateOneSource(userId, source, deps, report, hasKeys);
     if (outcome === 'migrated') {
       migratedThisRun.add(source.sourceId);
     }
@@ -243,6 +327,7 @@ export async function runMigration(userId: string, vaultKey: Uint8Array): Promis
     saveVaultItem: (input) => saveVaultItemReal(userId, input, vaultKey),
     getVaultItemDocument: (id) => getVaultItemDocumentReal(userId, id),
     removeVaultItem: (id) => removeVaultItemReal(userId, id),
+    removeLegacySource: (source) => removeLegacySourceReal(source),
     decryptVaultItem: (document) => decryptVaultItemReal(vaultKey, document),
   });
 }

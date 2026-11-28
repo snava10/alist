@@ -49,12 +49,14 @@ const mockDisableBiometrics = jest.fn().mockResolvedValue(undefined);
 const mockSetAutoLockMs = jest.fn();
 const mockVaultLock = jest.fn();
 const mockVaultKey = new Uint8Array(32);
+let mockMigrationReport: any = null;
 
 jest.mock('../Core/VaultContext', () => ({
   useVaultContextOptional: () => ({
     lock: mockVaultLock,
     locked: false,
     vaultKey: mockVaultKey,
+    migrationReport: mockMigrationReport,
     biometricAvailable: false,
     autoLockMs: 300_000,
     enableBiometrics: mockEnableBiometrics,
@@ -458,6 +460,47 @@ describe('ProfileScreen - Rendering Tests', () => {
       expect(screen.getByText('Export')).toBeTruthy();
       expect(screen.getByText('Backup Old')).toBeTruthy();
     });
+  });
+
+  it('hides the Export section once migration reports no pending items', async () => {
+    mockMigrationReport = {
+      legacyTotal: 2,
+      migrated: 2,
+      quarantined: 0,
+      pending: 0,
+      quarantinedItems: [],
+    };
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.queryByText('Export')).toBeNull();
+        expect(screen.queryByText('Backup Old')).toBeNull();
+        expect(screen.queryByTestId('export-status')).toBeNull();
+      });
+      expect(exportItemsToCsv).not.toHaveBeenCalled();
+    } finally {
+      mockMigrationReport = null;
+    }
+  });
+
+  it('keeps the Export section while migration still has pending items', async () => {
+    mockMigrationReport = {
+      legacyTotal: 2,
+      migrated: 1,
+      quarantined: 0,
+      pending: 1,
+      quarantinedItems: [],
+    };
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.getByText('Backup Old')).toBeTruthy();
+      });
+    } finally {
+      mockMigrationReport = null;
+    }
   });
 
   it('does not render Backup Old for an anonymous user', async () => {
