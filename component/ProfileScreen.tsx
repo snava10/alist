@@ -8,7 +8,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmationModal from './ConfirmationModal';
 import { FirebaseAuthTypes } from '@react-native-firebase/auth';
-import { deleteItems } from './Core/Storage';
+import { deleteVaultItems } from './Core/Storage';
 import { useVaultContextOptional } from './Core/VaultContext';
 import { exportItemsToCsv } from './Core/CsvExport';
 import analytics from '@react-native-firebase/analytics';
@@ -260,7 +260,7 @@ export default function ProfileScreen({ route }: any) {
               .currentUser?.getIdToken(true)
               .then(() => {
                 const currentUser = auth().currentUser as FirebaseAuthTypes.User;
-                deleteItems(currentUser.uid).then((deletedCount) => {
+                deleteVaultItems(currentUser.uid).then((deletedCount) => {
                   console.log(`Deleted ${deletedCount} documents`);
                   currentUser
                     .delete()
@@ -321,7 +321,7 @@ export default function ProfileScreen({ route }: any) {
               if (!currentUserId) {
                 throw new Error('No signed-in user.');
               }
-              const result = await exportItemsToCsv(currentUserId);
+              const result = await exportItemsToCsv(currentUserId, vault?.vaultKey ?? null);
               setExportStatus(
                 `Exported ${result.exportedCount} item${result.exportedCount === 1 ? '' : 's'} to ${result.fileName}. This file contains your information in plain text. Delete it from Files after importing, and do not email or share it.`
               );

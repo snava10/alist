@@ -1,6 +1,5 @@
 import * as forge from 'node-forge';
-import { encrypt } from './Security';
-import { decrypt } from './LegacyCrypto';
+import { decrypt, getRSAKeys } from './LegacyCrypto';
 import type { AListItem } from './DataModel';
 
 /**
@@ -33,7 +32,7 @@ export function legacyDocId(userId: string, name: string): string {
   return `${safeUserId}_${safeName}`;
 }
 
-/** Name-prefix index, mirroring the shape written by `saveItem` today. */
+/** Name-prefix index, mirroring the legacy index stored on legacy documents. */
 export function legacySearchIndex(name: string): string[] {
   const tokens = new Set<string>();
   for (const word of name.split(' ').map((w) => w.toLocaleLowerCase())) {
@@ -59,7 +58,27 @@ export function legacyFirestoreRecord(
   };
 }
 
-/** RSA-encrypt with the generated test key, via the real `Security` path. */
+/**
+ * RSA-encrypt under the generated test key pair. Fixture generation
+ * only: no production code encrypts with RSA after Step 11, and this
+ * helper never logs the value. Failures reject with a plain string,
+ * matching the legacy encrypt path's rejection contract.
+ */
+async function encryptWithLegacyTestKey(value: string): Promise<string> {
+  try {
+    const keyPair = await getRSAKeys();
+    if (!keyPair) {
+      throw 'Failed to get RSA keys';
+    }
+    const publicKey = forge.pki.publicKeyFromPem(keyPair.public);
+    const encrypted = publicKey.encrypt(forge.util.encodeUtf8(value), 'RSA-OAEP');
+    return forge.util.encode64(encrypted);
+  } catch (e) {
+    throw `Failed to encrypt value: ${e}`;
+  }
+}
+
+/** RSA-encrypt with the generated test key. */
 export async function rsaEncryptedRecord(
   name: string,
   value: string,
@@ -68,7 +87,7 @@ export async function rsaEncryptedRecord(
 ): Promise<LegacyFirestoreRecord> {
   return legacyFirestoreRecord({
     name,
-    value: await encrypt(value),
+    value: await encryptWithLegacyTestKey(value),
     timestamp,
     userId,
     encrypted: true,
@@ -164,7 +183,7 @@ export function duplicateRecords(
   ];
 }
 
-/** Decrypt through the real `Security` path (generated test keys). */
+/** Decrypt through the legacy decrypt path (generated test keys). */
 export async function decryptLegacyValue(ciphertext: string): Promise<string> {
   return decrypt(ciphertext);
 }

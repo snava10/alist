@@ -1,4 +1,3 @@
-import { encrypt } from '../Security';
 import { generateAndStoreKeys } from '../LegacyCrypto';
 import { validateFirestoreItem, validateLocalItem } from '../Contracts';
 import {
@@ -27,7 +26,7 @@ describe('LegacyCorpus', () => {
   });
 
   /**
-   * `Security.decrypt`/`encrypt` reject with plain strings, not `Error`
+   * Legacy decrypt/encrypt reject with plain strings, not `Error`
    * objects, so `rejects.toThrow()` does not observe them. Assert on the
    * rejection value instead; Step 10 must catch by value, not by type.
    */
@@ -63,7 +62,10 @@ describe('LegacyCorpus', () => {
   });
 
   it('rejects values too large for 1024-bit RSA-OAEP (86-byte cap)', async () => {
-    await expectFailure(encrypt('x'.repeat(100)), 'Failed to encrypt value');
+    await expectFailure(
+      rsaEncryptedRecord('big', 'x'.repeat(100), 'u1', 1),
+      'Failed to encrypt value'
+    );
   });
 
   it('never RSA-decrypts a plaintext legacy value', async () => {

@@ -41,18 +41,20 @@ jest.mock('../Login/AppleLogin', () => ({
 
 jest.mock('../Core/Storage', () => ({
   ...jest.requireActual('../Core/Storage'),
-  deleteItems: jest.fn().mockResolvedValue(3),
+  deleteVaultItems: jest.fn().mockResolvedValue(3),
 }));
 
 const mockEnableBiometrics = jest.fn().mockResolvedValue(undefined);
 const mockDisableBiometrics = jest.fn().mockResolvedValue(undefined);
 const mockSetAutoLockMs = jest.fn();
 const mockVaultLock = jest.fn();
+const mockVaultKey = new Uint8Array(32);
 
 jest.mock('../Core/VaultContext', () => ({
   useVaultContextOptional: () => ({
     lock: mockVaultLock,
     locked: false,
+    vaultKey: mockVaultKey,
     biometricAvailable: false,
     autoLockMs: 300_000,
     enableBiometrics: mockEnableBiometrics,
@@ -79,7 +81,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import auth from '@react-native-firebase/auth';
-import { deleteItems } from '../Core/Storage';
+import { deleteVaultItems } from '../Core/Storage';
 import { exportItemsToCsv } from '../Core/CsvExport';
 import { View, Text } from 'react-native';
 import ProfileScreen from '../ProfileScreen';
@@ -234,7 +236,7 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
 
     await waitFor(() => {
-      expect(deleteItems).toHaveBeenCalledWith(mockUser.uid);
+      expect(deleteVaultItems).toHaveBeenCalledWith(mockUser.uid);
       expect(mockGetIdToken).toHaveBeenCalledWith(true);
       expect(mockDelete).toHaveBeenCalled();
     });
@@ -523,7 +525,7 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
 
     await waitFor(() => {
-      expect(exportItemsToCsv).toHaveBeenCalledWith(mockUser.uid);
+      expect(exportItemsToCsv).toHaveBeenCalledWith(mockUser.uid, mockVaultKey);
       expect(screen.getByTestId('export-status')).toHaveTextContent(
         'Exported 3 items to alist-export-2026-11-25-10-20-30.csv'
       );

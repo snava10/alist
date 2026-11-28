@@ -1,6 +1,11 @@
 import * as forge from 'node-forge';
-import { encrypt } from '../Security';
-import { decrypt, getRSAKeys, KeyPair } from '../LegacyCrypto';
+import {
+  decrypt,
+  generateAndStoreKeys,
+  getRSAKeys,
+  hasLegacyKeyPair,
+  KeyPair,
+} from '../LegacyCrypto';
 
 jest.mock('expo-secure-store', () => ({
   getItemAsync: jest.fn().mockResolvedValue(null),
@@ -39,20 +44,29 @@ jest.mock('node-forge', () => {
   };
 });
 
-describe('Security', () => {
+describe('LegacyCrypto', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  it('exports encrypt function', () => {
-    expect(typeof encrypt).toBe('function');
+  // This runs first: in-memory test keys have not been generated
+  // yet in this module, so getRSAKeys must generate a fresh pair.
+  it('RSA key generation uses correct key size', async () => {
+    await getRSAKeys();
+    expect(forge.pki.rsa.generateKeyPair).toHaveBeenCalledWith({ bits: 1024 });
   });
 
-  it('exports decrypt function', () => {
+  it('reports no legacy key pair before any test keys exist', async () => {
+    await expect(hasLegacyKeyPair()).resolves.toBe(false);
+  });
+
+  it('reports a legacy key pair once in-memory test keys exist', async () => {
+    await generateAndStoreKeys(true);
+    await expect(hasLegacyKeyPair()).resolves.toBe(true);
+  });
+
+  it('exports decrypt and getRSAKeys functions', () => {
     expect(typeof decrypt).toBe('function');
-  });
-
-  it('exports getRSAKeys function', () => {
     expect(typeof getRSAKeys).toBe('function');
   });
 
@@ -65,19 +79,6 @@ describe('Security', () => {
     expect(keyPair.private).toBe('private-key');
   });
 
-  it('KeyPair type is defined', () => {
-    const keyPair: KeyPair = {
-      public: 'test-public',
-      private: 'test-private',
-    };
-    expect(keyPair).toBeDefined();
-  });
-
-  it('encrypt function is async', () => {
-    const result = encrypt('test-value');
-    expect(result instanceof Promise).toBe(true);
-  });
-
   it('decrypt function is async', () => {
     const result = decrypt('test-hash');
     expect(result instanceof Promise).toBe(true);
@@ -88,37 +89,12 @@ describe('Security', () => {
     expect(result instanceof Promise).toBe(true);
   });
 
-  it('handles encryption of empty string', async () => {
-    expect(typeof encrypt).toBe('function');
-  });
-
-  it('handles decryption of empty string', async () => {
-    expect(typeof decrypt).toBe('function');
-  });
-
-  it('RSA key generation uses correct key size', async () => {
-    await getRSAKeys();
-    expect(forge.pki.rsa.generateKeyPair).toHaveBeenCalledWith({ bits: 1024 });
-  });
-
   it('returns KeyPair from getRSAKeys', async () => {
     const result = await getRSAKeys();
     if (result) {
       expect(result.public).toBeDefined();
       expect(result.private).toBeDefined();
     }
-  });
-
-  it('SecureStore is used for key storage', () => {
-    expect(typeof getRSAKeys).toBe('function');
-  });
-
-  it('encrypt handles various input types', async () => {
-    expect(typeof encrypt).toBe('function');
-  });
-
-  it('decrypt handles various input types', async () => {
-    expect(typeof decrypt).toBe('function');
   });
 
   it('KeyPair has correct shape', () => {
@@ -128,11 +104,5 @@ describe('Security', () => {
     };
     expect(Object.keys(kp)).toContain('public');
     expect(Object.keys(kp)).toContain('private');
-  });
-
-  it('Security module exports all required functions', () => {
-    expect(encrypt).toBeDefined();
-    expect(decrypt).toBeDefined();
-    expect(getRSAKeys).toBeDefined();
   });
 });

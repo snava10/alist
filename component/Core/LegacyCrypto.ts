@@ -4,14 +4,13 @@ import * as SecureStore from 'expo-secure-store';
 /**
  * Legacy RSA decryption ONLY. This module owns the legacy RSA key
  * pair and the only remaining RSA decrypt path in the app. It is
- * imported by the migration job (decrypt) and by Security.ts (key
- * loading for the legacy encrypt path that Step 11 removes). No
- * other module may import it, and it must never encrypt new data:
- * new data is encrypted only with the vault AEAD cipher. The key
- * pair is per-device (SecureStore); only the originating device can
- * decrypt legacy items encrypted under its keys. Key generation
- * behaviour is preserved verbatim from the original Security.ts:
- * 1024-bit keys in production, 512-bit in-memory test keys.
+ * imported by the migration job only. No other production module may
+ * import it, and it must never encrypt new data: new data is
+ * encrypted only with the vault AEAD cipher. The key pair is
+ * per-device (SecureStore); only the originating device can decrypt
+ * legacy items encrypted under its keys. Key generation behaviour is
+ * preserved verbatim from the original Security.ts: 1024-bit keys in
+ * production, 512-bit in-memory test keys.
  */
 
 // 1024-bit keys keep first-use key generation fast in pure-JS node-forge.

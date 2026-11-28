@@ -1,21 +1,14 @@
 import {
-  addSearchIndexToItems,
-  addTimestampToItems,
-  backupLocalStorageToFirestore,
-  clearLocalAsyncStorage,
   createUserSettings,
-  deleteItems,
   deleteVaultItems,
   enableOfflinePersistence,
   filterVaultItems,
-  getAllItems,
-  getItem,
-  getItems,
   getUserSettings,
   getVaultItemDocument,
   getVaultItems,
   getVaultProfile,
   isOfflineCacheEnabled,
+  listLegacySources,
   listVaultItemDocuments,
   mergeVaultSnapshot,
   removeVaultItem,
@@ -25,35 +18,23 @@ import {
   type StorageFirestore,
   subscribeToVaultItems,
   VaultLockedError,
-  removeItem,
-  replaceItem,
   resetFirestoreClientForTesting,
-  saveItem,
   setFirestoreClientForTesting,
   shouldUseFirebaseEmulator,
-  subscribeToItems,
 } from '../Storage';
 import {
   BackupCadence,
   MembershipType,
-  type AListItem,
   type VaultItemDocument,
   type VaultProfile,
 } from '../DataModel';
-import { encrypt } from '../Security';
-import { generateAndStoreKeys } from '../LegacyCrypto';
 import { encryptVaultItem, newItemId, randomBytes, VAULT_KEY_LENGTH } from '../VaultCrypto';
 import { ZodError } from 'zod';
-import * as forge from 'node-forge';
 import { MockFirestore } from '../MockFirestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 describe('Storage', () => {
   let mockFirestore: MockFirestore;
-
-  beforeAll(async () => {
-    await generateAndStoreKeys(true);
-  });
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -63,274 +44,6 @@ describe('Storage', () => {
 
   afterAll(() => {
     resetFirestoreClientForTesting();
-  });
-
-  async function seedItems(items: AListItem[]) {
-    // const collection = mockFirestore.collection('Items');
-    await Promise.all(items.map(async (item) => await saveItem(item)));
-  }
-
-  async function encryptWithOtherKey(value: string): Promise<string> {
-    const otherKeyPair = forge.pki.rsa.generateKeyPair({ bits: 512 });
-    const publicKey = forge.pki.publicKeyFromPem(forge.pki.publicKeyToPem(otherKeyPair.publicKey));
-    return forge.util.encode64(publicKey.encrypt(forge.util.encodeUtf8(value), 'RSA-OAEP'));
-  }
-
-  async function seedRawItem(item: {
-    name: string;
-    value: string;
-    timestamp: number;
-    userId: string;
-    encrypted?: boolean;
-    searchIndex?: string[];
-  }) {
-    await mockFirestore.collection('Items').doc(`${item.userId}_${item.name}`).set(item);
-  }
-
-  it('getItem decrypts encrypted items', async () => {
-    await seedItems([
-      { name: 'secret', value: 'decrypted-value', timestamp: 1, encrypted: false, userId: 'u1' },
-    ]);
-
-    const result = await getItem('secret', 'u1');
-
-    expect(result).toEqual({
-      name: 'secret',
-      value: 'decrypted-value',
-      timestamp: 1,
-      encrypted: true,
-      userId: 'u1',
-    });
-  });
-
-  it('returns null when an item does not exist', async () => {
-    await expect(getItem('missing', 'u1')).resolves.toBeNull();
-  });
-
-  it('getItem returns null for an item encrypted under a different key', async () => {
-    const unreadableValue = await encryptWithOtherKey('other-secret');
-    await seedRawItem({
-      name: 'unreadable',
-      value: unreadableValue,
-      timestamp: 1,
-      userId: 'u1',
-      encrypted: true,
-    });
-
-    await expect(getItem('unreadable', 'u1')).resolves.toBeNull();
-  });
-
-  it('getAllItems skips items encrypted under a different key instead of throwing', async () => {
-    const unreadableValue = await encryptWithOtherKey('other-secret');
-    await seedRawItem({
-      name: 'unreadable',
-      value: unreadableValue,
-      timestamp: 1,
-      userId: 'u1',
-      encrypted: true,
-    });
-    await seedItems([
-      { name: 'readable', value: 'readable-value', timestamp: 2, encrypted: false, userId: 'u1' },
-    ]);
-
-    const items = await getAllItems('u1');
-
-    expect(items).toEqual([
-      {
-        name: 'readable',
-        value: 'readable-value',
-        timestamp: 2,
-        encrypted: true,
-        userId: 'u1',
-      },
-    ]);
-  });
-
-  it('getItems with a filter skips items encrypted under a different key', async () => {
-    const unreadableValue = await encryptWithOtherKey('other-secret');
-    await seedRawItem({
-      name: 'unreadable',
-      value: unreadableValue,
-      timestamp: 1,
-      userId: 'u1',
-      encrypted: true,
-      searchIndex: ['unread'],
-    });
-
-    const items = await getItems('u1', 'unread');
-
-    expect(items).toHaveLength(0);
-  });
-
-  it('getAllItems skips a plaintext legacy document instead of throwing', async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      await seedRawItem({
-        name: 'old-plain',
-        value: 'plain-text-value',
-        timestamp: 1,
-        userId: 'u1',
-        encrypted: false,
-      });
-      await seedItems([
-        { name: 'readable', value: 'readable-value', timestamp: 2, encrypted: false, userId: 'u1' },
-      ]);
-
-      const items = await getAllItems('u1');
-
-      expect(items.map((item) => item.name)).toEqual(['readable']);
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('u1_old-plain'));
-      const warned = warn.mock.calls.map((call) => String(call[0])).join(' ');
-      expect(warned).not.toContain('plain-text-value');
-      const untouched = await mockFirestore.collection('Items').doc('u1_old-plain').get();
-      expect(untouched.data()?.value).toBe('plain-text-value');
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it('getItems with a filter skips a malformed document instead of throwing', async () => {
-    await seedRawItem({
-      name: 'old-plain',
-      value: 'plain-text-value',
-      timestamp: 1,
-      userId: 'u1',
-      encrypted: false,
-      searchIndex: ['read'],
-    });
-    await seedItems([
-      { name: 'readable', value: 'readable-value', timestamp: 2, encrypted: false, userId: 'u1' },
-    ]);
-
-    const items = await getItems('u1', 'read');
-
-    expect(items.map((item) => item.name)).toEqual(['readable']);
-  });
-
-  it('retrieves all items for a user', async () => {
-    await seedItems([
-      { name: 'item1', value: 'one', timestamp: 1, encrypted: false, userId: 'u1' },
-      { name: 'item2', value: 'two', timestamp: 2, encrypted: false, userId: 'u1' },
-      { name: 'item3', value: 'three', timestamp: 3, encrypted: false, userId: 'u2' },
-    ]);
-
-    const items = await getAllItems('u1');
-
-    expect(items).toHaveLength(2);
-    expect(items.map((item) => item.name).sort()).toEqual(['item1', 'item2']);
-  });
-
-  it('adds timestamps to items that are missing one', async () => {
-    const originalNow = Date.now;
-    Date.now = jest.fn(() => 123456789);
-    try {
-      await seedItems([
-        { name: 'stamped', value: 'value', timestamp: 0, encrypted: false, userId: 'u1' },
-      ]);
-
-      const result = await addTimestampToItems('u1');
-      const updated = await getItem('stamped', 'u1');
-
-      expect(result).toHaveLength(1);
-      expect(updated?.timestamp).toBe(123456789);
-    } finally {
-      Date.now = originalNow;
-    }
-  });
-
-  it('addTimestampToItems does not fail and leaves undecryptable items untouched', async () => {
-    const originalNow = Date.now;
-    Date.now = jest.fn(() => 123456789);
-    try {
-      const unreadableValue = await encryptWithOtherKey('other-secret');
-      await seedRawItem({
-        name: 'unreadable',
-        value: unreadableValue,
-        timestamp: 0,
-        userId: 'u1',
-        encrypted: true,
-      });
-      await seedItems([
-        { name: 'stamped', value: 'value', timestamp: 0, encrypted: false, userId: 'u1' },
-      ]);
-
-      const result = await addTimestampToItems('u1');
-
-      expect(result).toHaveLength(1);
-      const updated = await getItem('stamped', 'u1');
-      expect(updated?.timestamp).toBe(123456789);
-      const untouched = await mockFirestore.collection('Items').doc('u1_unreadable').get();
-      expect(untouched.exists).toBe(true);
-      expect(untouched.data()?.value).toBe(unreadableValue);
-    } finally {
-      Date.now = originalNow;
-    }
-  });
-
-  it('saveItem encrypts and stores using the user and item name as the doc id', async () => {
-    await saveItem({
-      name: 'myItem',
-      value: 'secret',
-      timestamp: 1,
-      encrypted: false,
-      userId: 'u1',
-    });
-
-    const storedDoc = await mockFirestore.collection('Items').doc('u1_myItem').get();
-    const stored = storedDoc.data();
-
-    expect(storedDoc.exists).toBe(true);
-    expect(stored?.encrypted).toBe(true);
-    expect(stored?.value).not.toBe('secret');
-    // Step 7: saveItem no longer writes a plaintext searchIndex.
-    expect(stored?.searchIndex).toBeUndefined();
-  });
-
-  it('adds search indexes to items that are missing them', async () => {
-    const encryptedValue = await encrypt('secret');
-    await mockFirestore.collection('Items').doc('u1_secret').set({
-      name: 'secret',
-      value: encryptedValue,
-      timestamp: 1,
-      userId: 'u1',
-      encrypted: true,
-    });
-
-    const result = await addSearchIndexToItems('u1');
-    const updated = await mockFirestore.collection('Items').doc('u1_secret').get();
-
-    expect(result).toHaveLength(1);
-    expect(updated.data()?.searchIndex).toContain('sec');
-  });
-
-  it('replaceItem removes the old firestore doc and saves the new one', async () => {
-    await seedItems([
-      { name: 'old', value: 'old-value', timestamp: 1, encrypted: false, userId: 'u1' },
-    ]);
-
-    await replaceItem(
-      { name: 'old', value: 'old-value', timestamp: 1, encrypted: true, userId: 'u1' },
-      { name: 'new', value: 'new-value', timestamp: 5, encrypted: false, userId: 'u1' },
-      false
-    );
-
-    await expect(getItem('old', 'u1')).resolves.toBeNull();
-    await expect(getItem('new', 'u1')).resolves.toMatchObject({
-      name: 'new',
-      value: 'new-value',
-      timestamp: 5,
-      userId: 'u1',
-    });
-  });
-
-  it('removeItem deletes from async storage and firestore', async () => {
-    await seedItems([
-      { name: 'gone', value: 'value', timestamp: 1, encrypted: false, userId: 'u1' },
-    ]);
-
-    await removeItem({ name: 'gone', value: 'value', timestamp: 1, encrypted: true, userId: 'u1' });
-
-    await expect(getItem('gone', 'u1')).resolves.toBeNull();
   });
 
   it('creates default user settings when none exist', async () => {
@@ -356,240 +69,6 @@ describe('Storage', () => {
       userId: 'user123',
       backup: BackupCadence.NONE,
       membership: MembershipType.PREMIUM,
-    });
-  });
-
-  it('deleteItems removes all items for a user and returns the count', async () => {
-    await seedItems([
-      { name: 'a', value: 'one', timestamp: 1, encrypted: false, userId: 'u1' },
-      { name: 'b', value: 'two', timestamp: 2, encrypted: false, userId: 'u1' },
-      { name: 'c', value: 'three', timestamp: 3, encrypted: false, userId: 'u2' },
-    ]);
-
-    const count = await deleteItems('u1');
-
-    expect(count).toBe(2);
-    await expect(getAllItems('u1')).resolves.toHaveLength(0);
-    await expect(getAllItems('u2')).resolves.toHaveLength(1);
-  });
-
-  it('backupLocalStorageToFirestore decrypts encrypted local items and saves plain ones to firestore', async () => {
-    const encryptedValue = await encrypt('secret');
-    (AsyncStorage.getAllKeys as jest.Mock).mockResolvedValue([
-      '_ali_secret',
-      '_ali_plain',
-      'not_an_ali_key',
-    ]);
-    (AsyncStorage.multiGet as jest.Mock).mockResolvedValue([
-      [
-        '_ali_secret',
-        JSON.stringify({
-          name: 'secret',
-          value: encryptedValue,
-          timestamp: 1,
-          encrypted: true,
-          userId: 'u1',
-        } satisfies AListItem),
-      ],
-      [
-        '_ali_plain',
-        JSON.stringify({
-          name: 'plain',
-          value: 'visible',
-          timestamp: 2,
-          encrypted: false,
-          userId: 'u1',
-        } satisfies AListItem),
-      ],
-    ]);
-
-    const items = await backupLocalStorageToFirestore();
-    const storedPlain = await mockFirestore.collection('Items').doc('u1_plain').get();
-
-    expect(items).toEqual([
-      {
-        name: 'secret',
-        value: 'secret',
-        timestamp: 1,
-        encrypted: true,
-        userId: 'u1',
-      },
-      {
-        name: 'plain',
-        value: 'visible',
-        timestamp: 2,
-        encrypted: false,
-        userId: 'u1',
-      },
-    ]);
-    expect(AsyncStorage.multiGet).toHaveBeenCalledWith(['_ali_secret', '_ali_plain']);
-    expect(storedPlain.exists).toBe(true);
-    expect(storedPlain.data()?.encrypted).toBe(true);
-  });
-
-  it('backupLocalStorageToFirestore skips local items encrypted under a different key', async () => {
-    const unreadableValue = await encryptWithOtherKey('other-secret');
-    (AsyncStorage.getAllKeys as jest.Mock).mockResolvedValue(['_ali_foreign', '_ali_plain']);
-    (AsyncStorage.multiGet as jest.Mock).mockResolvedValue([
-      [
-        '_ali_foreign',
-        JSON.stringify({
-          name: 'foreign',
-          value: unreadableValue,
-          timestamp: 1,
-          encrypted: true,
-          userId: 'u1',
-        } satisfies AListItem),
-      ],
-      [
-        '_ali_plain',
-        JSON.stringify({
-          name: 'plain',
-          value: 'visible',
-          timestamp: 2,
-          encrypted: false,
-          userId: 'u1',
-        } satisfies AListItem),
-      ],
-    ]);
-
-    const items = await backupLocalStorageToFirestore();
-
-    expect(items).toEqual([
-      {
-        name: 'plain',
-        value: 'visible',
-        timestamp: 2,
-        encrypted: false,
-        userId: 'u1',
-      },
-    ]);
-    const foreignDoc = await mockFirestore.collection('Items').doc('u1_foreign').get();
-    expect(foreignDoc.exists).toBe(false);
-  });
-
-  it('clear local async storage', async () => {
-    (AsyncStorage.getAllKeys as jest.Mock).mockResolvedValue([
-      '_ali_secret',
-      '_ali_plain',
-      'not_an_ali_key',
-    ]);
-
-    let multiRemoveMock = AsyncStorage.multiRemove as jest.Mock;
-
-    await clearLocalAsyncStorage();
-    expect(AsyncStorage.getAllKeys).toHaveBeenCalled();
-    expect(multiRemoveMock).toHaveBeenLastCalledWith(['_ali_secret', '_ali_plain']);
-  });
-
-  describe('Searching', () => {
-    beforeEach(async () => {
-      await seedItems([
-        {
-          name: 'National Insurance Number',
-          value: 'SA123456',
-          timestamp: 1,
-          encrypted: true,
-          userId: 'u1',
-        },
-        {
-          name: 'Passport',
-          value: 'PAL123465',
-          timestamp: 1,
-          encrypted: true,
-          userId: 'u1',
-        },
-      ]);
-      // saveItem no longer writes a searchIndex (Step 7); the legacy
-      // server-side search below needs the backfill applied first.
-      await addSearchIndexToItems('u1');
-    });
-
-    it('Search multiple word item', async () => {
-      const items = await getItems('u1', 'nation');
-      expect(items).toHaveLength(1);
-      expect(items[0]?.name).toBe('National Insurance Number');
-    });
-
-    it('Seach single word item', async () => {
-      const items = await getItems('u1', 'pass');
-      expect(items).toHaveLength(1);
-      expect(items[0]?.name).toBe('Passport');
-    });
-  });
-
-  describe('shouldUseFirebaseEmulator', () => {
-    it('uses the emulator when the flag is on and the device is virtual', () => {
-      expect(shouldUseFirebaseEmulator('true', false)).toBe(true);
-    });
-
-    it('never uses the emulator on a physical device, even with the flag on', () => {
-      expect(shouldUseFirebaseEmulator('true', true)).toBe(false);
-    });
-
-    it('never uses the emulator when the flag is off or missing', () => {
-      expect(shouldUseFirebaseEmulator('false', false)).toBe(false);
-      expect(shouldUseFirebaseEmulator(undefined, false)).toBe(false);
-      expect(shouldUseFirebaseEmulator('false', true)).toBe(false);
-    });
-  });
-
-  describe('subscribeToItems', () => {
-    const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-    it('delivers the initial items and updates after a save and a delete', async () => {
-      await seedItems([{ name: 'one', value: '1', timestamp: 1, encrypted: false, userId: 'u1' }]);
-      const seen: string[][] = [];
-      const unsubscribe = subscribeToItems('u1', null, (items) => {
-        seen.push(items.map((item) => item.name));
-      });
-      await flush();
-      expect(seen).toEqual([['one']]);
-
-      await saveItem({ name: 'two', value: '2', timestamp: 2, userId: 'u1' });
-      await flush();
-      expect(seen).toEqual([['one'], ['one', 'two']]);
-
-      await removeItem({ name: 'one', value: '1', timestamp: 1, userId: 'u1' });
-      await flush();
-      expect(seen).toEqual([['one'], ['one', 'two'], ['two']]);
-
-      unsubscribe();
-      await saveItem({ name: 'three', value: '3', timestamp: 3, userId: 'u1' });
-      expect(seen).toHaveLength(3);
-    });
-
-    it('only delivers items for the subscribed user and filter', async () => {
-      await seedItems([
-        { name: 'National Insurance Number', value: 'SA1', timestamp: 1, userId: 'u1' },
-        { name: 'Passport', value: 'PAL1', timestamp: 1, userId: 'u1' },
-        { name: 'other-user', value: 'x', timestamp: 1, userId: 'u2' },
-      ]);
-      // The server-side filter reads searchIndex, which saveItem no
-      // longer writes (Step 7); apply the legacy backfill first.
-      await addSearchIndexToItems('u1');
-      const seen: string[][] = [];
-      const unsubscribe = subscribeToItems('u1', 'pass', (items) => {
-        seen.push(items.map((item) => item.name));
-      });
-      await flush();
-      expect(seen).toEqual([['Passport']]);
-      unsubscribe();
-    });
-  });
-
-  describe('getAllItems fault isolation', () => {
-    it('skips a malformed document and returns the readable items', async () => {
-      await seedItems([{ name: 'good', value: '1', timestamp: 1, encrypted: false, userId: 'u1' }]);
-      await seedRawItem({
-        name: 'bad',
-        // Missing timestamp: fails contract validation on read.
-        value: 'YmFzZTY0',
-        timestamp: undefined as unknown as number,
-        userId: 'u1',
-      });
-      const items = await getAllItems('u1');
-      expect(items.map((item) => item.name)).toEqual(['good']);
     });
   });
 
@@ -1025,14 +504,6 @@ describe('Storage', () => {
     });
   });
 
-  describe('Legacy searchIndex', () => {
-    it('saveItem no longer writes a searchIndex', async () => {
-      await saveItem({ name: 'plain', value: 'visible', timestamp: 1, userId: 'u1' });
-      const stored = await mockFirestore.collection('Items').doc('u1_plain').get();
-      expect(stored.data()).not.toHaveProperty('searchIndex');
-    });
-  });
-
   describe('shouldUseFirebaseEmulator', () => {
     it('uses the emulator when the flag is on and the device is virtual', () => {
       expect(shouldUseFirebaseEmulator('true', false)).toBe(true);
@@ -1046,6 +517,34 @@ describe('Storage', () => {
       expect(shouldUseFirebaseEmulator('false', false)).toBe(false);
       expect(shouldUseFirebaseEmulator(undefined, false)).toBe(false);
       expect(shouldUseFirebaseEmulator('false', true)).toBe(false);
+    });
+  });
+
+  describe('Legacy migration sources', () => {
+    it('returns raw Firestore documents and AsyncStorage entries without decrypting or writing', async () => {
+      const legacyDoc = {
+        name: 'legacy',
+        value: '!!!not-base64!!!',
+        timestamp: 1,
+        userId: 'u1',
+        encrypted: true,
+      };
+      await mockFirestore.collection('Items').doc('u1_legacy').set(legacyDoc);
+      const localRaw = JSON.stringify({ name: 'local', value: 'v', timestamp: 1 });
+      (AsyncStorage.getAllKeys as jest.Mock).mockResolvedValue(['_ali_local', 'other']);
+      (AsyncStorage.multiGet as jest.Mock).mockResolvedValue([['_ali_local', localRaw]]);
+
+      const sources = await listLegacySources('u1');
+
+      expect(sources).toEqual([
+        { sourceId: 'u1_legacy', kind: 'firestore', record: legacyDoc },
+        { sourceId: '_ali_local', kind: 'local', record: localRaw },
+      ]);
+      expect(AsyncStorage.multiGet).toHaveBeenCalledWith(['_ali_local']);
+      expect(AsyncStorage.multiRemove).not.toHaveBeenCalled();
+      expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+      const untouched = await mockFirestore.collection('Items').doc('u1_legacy').get();
+      expect(untouched.data()).toEqual(legacyDoc);
     });
   });
 });

@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
 import { AListItem } from './DataModel';
-import { getAllItems } from './Storage';
+import { getVaultItems } from './Storage';
 
 export type CsvExportResult = {
   fileUri: string;
@@ -26,16 +26,18 @@ function buildFileBaseName(now: Date): string {
 }
 
 /**
- * Exports the user's currently stored items (Firestore, decrypted on this
- * device by {@link getAllItems}) to a plaintext CSV file in the user's
- * files: the folder the user picks on Android, or the app's document
- * directory (visible in Files) on iOS. The file is left for the user to
- * delete; this function never deletes it. A single undecryptable item
- * fails the export, matching the current behaviour of {@link getAllItems}.
- * Nothing in this module logs item names or values.
+ * Exports the user's vault items (Firestore, decrypted with the
+ * in-memory vault key by {@link getVaultItems}) to a plaintext CSV file
+ * in the user's files: the folder the user picks on Android, or the
+ * app's document directory (visible in Files) on iOS. The file is left
+ * for the user to delete; this function never deletes it. Undecryptable
+ * items are quarantined by the vault read and excluded from the file;
+ * a locked vault fails the export. Nothing in this module logs item
+ * names or values.
  */
 export async function exportItemsToCsv(
   userId: string,
+  vaultKey: Uint8Array | null | undefined,
   now: Date = new Date()
 ): Promise<CsvExportResult> {
   if (!userId) {
@@ -56,7 +58,7 @@ export async function exportItemsToCsv(
     safDirectoryUri = permission.directoryUri;
   }
 
-  const items = await getAllItems(userId);
+  const { items } = await getVaultItems(userId, vaultKey);
   const csv = buildCsvContent(items);
 
   if (safDirectoryUri !== null) {
