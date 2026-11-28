@@ -76,7 +76,6 @@ export default function ProfileScreen({ route }: any) {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.title}>Settings</Text>
         <Text style={styles.sectionTitle}>Profile</Text>
         <View style={styles.card}>
           <SettingsRow
