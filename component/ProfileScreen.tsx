@@ -195,6 +195,11 @@ export default function ProfileScreen({ route }: any) {
                     </Pressable>
                   ))}
                 </View>
+                {vault.migrationReport && vault.migrationReport.legacyTotal > 0 ? (
+                  <Text testID="migration-status" style={{ marginTop: 16, fontSize: 14 }}>
+                    {`${vault.migrationReport.legacyTotal} older items found: ${vault.migrationReport.migrated} moved to the vault, ${vault.migrationReport.quarantined} kept in their original place, ${vault.migrationReport.pending} pending.`}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
           </View>

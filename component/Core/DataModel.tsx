@@ -151,3 +151,16 @@ export type MigrationReport = {
   pending: number;
   quarantinedItems: QuarantineRecord[];
 };
+
+/**
+ * One raw legacy source for the migration job: a Firestore document
+ * as returned by `doc.data()`, or an AsyncStorage entry as a raw
+ * string. Deliberately unvalidated — validation happens in the job.
+ */
+export type LegacySourceKind = 'firestore' | 'local';
+
+export type LegacySourceItem = {
+  sourceId: string;
+  kind: LegacySourceKind;
+  record: unknown;
+};

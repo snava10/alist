@@ -1,4 +1,5 @@
-import { generateAndStoreKeys, encrypt } from '../Security';
+import { encrypt } from '../Security';
+import { generateAndStoreKeys } from '../LegacyCrypto';
 import { validateFirestoreItem, validateLocalItem } from '../Contracts';
 import {
   corruptBase64Record,

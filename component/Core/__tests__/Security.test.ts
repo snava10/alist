@@ -1,5 +1,6 @@
 import * as forge from 'node-forge';
-import { encrypt, decrypt, getRSAKeys, KeyPair } from '../Security';
+import { encrypt } from '../Security';
+import { decrypt, getRSAKeys, KeyPair } from '../LegacyCrypto';
 
 jest.mock('expo-secure-store', () => ({
   getItemAsync: jest.fn().mockResolvedValue(null),

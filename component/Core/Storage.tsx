@@ -3,6 +3,7 @@ import {
   MembershipType,
   UserSettings,
   AListItem,
+  LegacySourceItem,
   QuarantineRecord,
   VAULT_ALGORITHM,
   VAULT_SCHEMA_VERSION,
@@ -15,7 +16,8 @@ import * as Device from 'expo-device';
 import { EXPO_PUBLIC_FIREBASE_EMULATOR } from '@env';
 import auth from '@react-native-firebase/auth';
 import { Platform } from 'react-native';
-import { decrypt, encrypt } from './Security';
+import { encrypt } from './Security';
+import { decrypt } from './LegacyCrypto';
 import {
   validateUserSettings,
   validateFirestoreItem,
@@ -831,6 +833,46 @@ export async function deleteItems(userId: string): Promise<number> {
       )
     )
     .then((result) => result.reduce((a, b) => a + b, 0));
+}
+
+// ── Legacy migration sources (Step 10, read-only) ───────────────────────
+// These readers return legacy material RAW — unvalidated Firestore
+// document data and unparsed AsyncStorage strings. Validation,
+// ownership, and decryption all happen in the migration job, so a
+// malformed entry here can never crash the listing or hide the rest.
+// Nothing here writes, deletes, or modifies any source.
+
+/** Raw documents from the legacy "Items" collection for a user. */
+export async function listLegacyFirestoreSources(userId: string): Promise<LegacySourceItem[]> {
+  const querySnapshot = await getFirestoreClient()
+    .collection('Items')
+    .where('userId', '==', userId)
+    .get();
+  return querySnapshot.docs.map((doc) => ({
+    sourceId: doc.id,
+    kind: 'firestore' as const,
+    record: doc.data(),
+  }));
+}
+
+/** Raw `_ali_`-prefixed AsyncStorage entries (any owner, any shape). */
+export async function listLegacyLocalSources(): Promise<LegacySourceItem[]> {
+  const keys = await AsyncStorage.getAllKeys();
+  const entries = await AsyncStorage.multiGet(keys.filter((k) => k.startsWith('_ali_')));
+  return entries.map(([key, raw]) => ({
+    sourceId: key,
+    kind: 'local' as const,
+    record: raw,
+  }));
+}
+
+/** All legacy sources for a user: Firestore documents plus local entries. */
+export async function listLegacySources(userId: string): Promise<LegacySourceItem[]> {
+  const [firestoreSources, localSources] = await Promise.all([
+    listLegacyFirestoreSources(userId),
+    listLegacyLocalSources(),
+  ]);
+  return [...firestoreSources, ...localSources];
 }
 
 export async function backupLocalStorageToFirestore(): Promise<AListItem[]> {

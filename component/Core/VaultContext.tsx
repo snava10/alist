@@ -8,7 +8,8 @@ import React, {
   useState,
 } from 'react';
 import { AppState, AppStateStatus } from 'react-native';
-import { DEFAULT_AUTO_LOCK_MS } from './DataModel';
+import { DEFAULT_AUTO_LOCK_MS, MigrationReport } from './DataModel';
+import { runMigration } from './Migration';
 import { getVaultProfile, saveVaultProfile } from './Storage';
 import {
   MasterPasswordEvaluation,
@@ -36,6 +37,8 @@ export type VaultContextValue = {
   needsSetup: boolean | null;
   /** True when biometric unlock is set up and the device can prompt for it. */
   biometricAvailable: boolean;
+  /** Counts-only report from the last one-time legacy migration run, if any. */
+  migrationReport: MigrationReport | null;
   autoLockMs: number;
   /** Changes the inactivity auto-lock delay. Ignored unless positive. */
   setAutoLockMs: (ms: number) => void;
@@ -53,26 +56,34 @@ const VaultContext = createContext<VaultContextValue | null>(null);
 
 const EMPTY_VAULT_DEPS: VaultDeps = {};
 
+export type MigrationRunner = (userId: string, vaultKey: Uint8Array) => Promise<MigrationReport>;
+
 export type VaultProviderProps = {
   userId: string;
   /** Inactivity delay before auto-lock. Defaults to DEFAULT_AUTO_LOCK_MS (5 minutes). */
   autoLockMs?: number;
   store?: VaultProfileStore;
   vaultDeps?: VaultDeps;
+  /** One-time legacy migration runner. Defaults to the real migration job. */
+  migrationRunner?: MigrationRunner;
   children: React.ReactNode;
 };
 
 /**
  * Holds the Vault Key in memory only. Locking (inactivity timeout,
  * background/inactive app state, sign-out via unmount, or an explicit
- * call) wipes the key bytes. The migration job does not run here; it
- * is added in Step 10.
+ * call) wipes the key bytes. Each successful unlock runs the one-time
+ * legacy migration once, in the background: newly migrated items
+ * arrive through the live vault subscription, and a failed run
+ * leaves everything pending for the next unlock without failing
+ * the unlock itself.
  */
 export function VaultProvider({
   userId,
   autoLockMs: initialAutoLockMs = DEFAULT_AUTO_LOCK_MS,
   store: storeProp,
   vaultDeps = EMPTY_VAULT_DEPS,
+  migrationRunner = runMigration,
   children,
 }: VaultProviderProps) {
   const store = useMemo<VaultProfileStore>(
@@ -86,10 +97,32 @@ export function VaultProvider({
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [migrationReport, setMigrationReport] = useState<MigrationReport | null>(null);
 
   const vaultKeyRef = useRef<Uint8Array | null>(null);
   const lockedRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const migrationStartedRef = useRef(false);
+
+  const runMigrationOnce = useCallback(
+    (key: Uint8Array) => {
+      if (migrationStartedRef.current) {
+        return;
+      }
+      migrationStartedRef.current = true;
+      Promise.resolve()
+        .then(() => migrationRunner(userId, key))
+        .then(
+          (report) => {
+            setMigrationReport(report);
+          },
+          (error) => {
+            console.warn('Legacy item migration did not complete.', error);
+          }
+        );
+    },
+    [migrationRunner, userId]
+  );
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -106,6 +139,7 @@ export function VaultProvider({
     setLocked(true);
     lockedRef.current = true;
     setUnlockError(null);
+    migrationStartedRef.current = false;
   }, [clearTimer]);
 
   const scheduleAutoLock = useCallback(() => {
@@ -200,6 +234,7 @@ export function VaultProvider({
         setLocked(false);
         lockedRef.current = false;
         setNeedsSetup(false);
+        runMigrationOnce(result.vaultKey);
         return true;
       } catch (error) {
         setUnlockError(
@@ -210,7 +245,7 @@ export function VaultProvider({
         setUnlocking(false);
       }
     },
-    [store, userId, vaultDeps]
+    [store, userId, vaultDeps, runMigrationOnce]
   );
 
   const refreshBiometricAvailable = useCallback(async () => {
@@ -228,6 +263,7 @@ export function VaultProvider({
       setLocked(false);
       lockedRef.current = false;
       setNeedsSetup(false);
+      runMigrationOnce(result.vaultKey);
       return true;
     } catch (error) {
       setUnlockError(
@@ -239,7 +275,7 @@ export function VaultProvider({
     } finally {
       setUnlocking(false);
     }
-  }, [store, userId, vaultDeps]);
+  }, [store, userId, vaultDeps, runMigrationOnce]);
 
   const handleEnableBiometrics = useCallback(async () => {
     const key = vaultKeyRef.current;
@@ -264,6 +300,7 @@ export function VaultProvider({
       unlockError,
       needsSetup,
       biometricAvailable,
+      migrationReport,
       autoLockMs: currentAutoLockMs,
       setAutoLockMs,
       unlockWithPassword: handleUnlockWithPassword,
@@ -282,6 +319,7 @@ export function VaultProvider({
       unlockError,
       needsSetup,
       biometricAvailable,
+      migrationReport,
       currentAutoLockMs,
       setAutoLockMs,
       handleUnlockWithPassword,

@@ -184,3 +184,47 @@ export function validateFirestoreItem(data: unknown) {
 export function validateLocalItem(data: unknown) {
   return LocalItemContract.parse(data);
 }
+
+// ── Legacy items (Step 10 migration) ──────────────────────────────────────
+// Legacy Firestore documents predate the vault. Unlike
+// FirestoreItemContract, the legacy `value` is NOT required to be
+// base64: plaintext legacy values are arbitrary user text, and only
+// RSA-ciphertext values (encrypted === true) must be base64-shaped —
+// the migration job enforces that distinction per item. Everything
+// else mirrors the strict legacy shape: a missing timestamp or an
+// unknown field is malformed, never guessed at.
+
+export const LegacyFirestoreItemContract = z
+  .object({
+    name: z.string().min(1),
+    value: z.string(),
+    timestamp: z.number(),
+    userId: z.string().min(1),
+    encrypted: z.boolean().optional(),
+    searchIndex: z.array(z.string().min(1)).optional(),
+  })
+  .strict();
+
+export const LegacyLocalItemContract = z
+  .object({
+    name: z.string().min(1),
+    value: z.string(),
+    timestamp: z.number(),
+    userId: z.string().min(1).optional(),
+    encrypted: z.boolean().optional(),
+    searchIndex: z.array(z.string().min(1)).optional(),
+  })
+  .strict();
+
+export function validateLegacyFirestoreItem(data: unknown) {
+  return LegacyFirestoreItemContract.parse(data);
+}
+
+export function validateLegacyLocalItem(data: unknown) {
+  return LegacyLocalItemContract.parse(data);
+}
+
+/** Whether a string is shaped like base64, as RSA ciphertext must be. */
+export function isBase64Encoded(value: string): boolean {
+  return base64Regex.test(value);
+}

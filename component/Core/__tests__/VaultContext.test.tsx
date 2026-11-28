@@ -345,4 +345,69 @@ describe('VaultProvider', () => {
       expect(captured?.biometricAvailable).toBe(false);
     });
   });
+
+  describe('legacy migration', () => {
+    it('runs once per unlock and exposes the counts-only report', async () => {
+      const { store } = makeStore();
+      const runner = jest.fn(async () => ({
+        legacyTotal: 2,
+        migrated: 2,
+        quarantined: 0,
+        pending: 0,
+        quarantinedItems: [],
+      }));
+      render(
+        <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={runner}>
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      await waitFor(() =>
+        expect(captured?.migrationReport).toEqual({
+          legacyTotal: 2,
+          migrated: 2,
+          quarantined: 0,
+          pending: 0,
+          quarantinedItems: [],
+        })
+      );
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(runner).toHaveBeenCalledWith('u1', expect.any(Uint8Array));
+
+      act(() => {
+        captured!.lock();
+      });
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      await waitFor(() => expect(runner).toHaveBeenCalledTimes(2));
+    });
+
+    it('does not fail the unlock when migration fails', async () => {
+      const { store } = makeStore();
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const runner = jest.fn(async () => {
+        throw new Error('migration unavailable');
+      });
+      try {
+        render(
+          <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={runner}>
+            <Probe />
+          </VaultProvider>
+        );
+        let ok = false;
+        await act(async () => {
+          ok = await captured!.unlockWithPassword(TEST_PASSWORD);
+        });
+        expect(ok).toBe(true);
+        expect(captured?.locked).toBe(false);
+        await waitFor(() => expect(runner).toHaveBeenCalledTimes(1));
+        expect(captured?.migrationReport).toBeNull();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  });
 });

@@ -40,7 +40,8 @@ import {
   type VaultItemDocument,
   type VaultProfile,
 } from '../DataModel';
-import { encrypt, generateAndStoreKeys } from '../Security';
+import { encrypt } from '../Security';
+import { generateAndStoreKeys } from '../LegacyCrypto';
 import { encryptVaultItem, newItemId, randomBytes, VAULT_KEY_LENGTH } from '../VaultCrypto';
 import { ZodError } from 'zod';
 import * as forge from 'node-forge';

@@ -1,5 +1,6 @@
 import * as forge from 'node-forge';
-import { decrypt, encrypt } from './Security';
+import { encrypt } from './Security';
+import { decrypt } from './LegacyCrypto';
 import type { AListItem } from './DataModel';
 
 /**
