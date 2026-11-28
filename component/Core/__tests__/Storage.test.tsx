@@ -14,6 +14,7 @@ import {
   resetFirestoreClientForTesting,
   saveItem,
   setFirestoreClientForTesting,
+  shouldUseFirebaseEmulator,
 } from '../Storage';
 import { BackupCadence, MembershipType, type AListItem } from '../DataModel';
 import { encrypt, generateAndStoreKeys } from '../Security';
@@ -133,6 +134,51 @@ describe('Storage', () => {
     const items = await getItems('u1', 'unread');
 
     expect(items).toHaveLength(0);
+  });
+
+  it('getAllItems skips a plaintext legacy document instead of throwing', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await seedRawItem({
+        name: 'old-plain',
+        value: 'plain-text-value',
+        timestamp: 1,
+        userId: 'u1',
+        encrypted: false,
+      });
+      await seedItems([
+        { name: 'readable', value: 'readable-value', timestamp: 2, encrypted: false, userId: 'u1' },
+      ]);
+
+      const items = await getAllItems('u1');
+
+      expect(items.map((item) => item.name)).toEqual(['readable']);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('u1_old-plain'));
+      const warned = warn.mock.calls.map((call) => String(call[0])).join(' ');
+      expect(warned).not.toContain('plain-text-value');
+      const untouched = await mockFirestore.collection('Items').doc('u1_old-plain').get();
+      expect(untouched.data()?.value).toBe('plain-text-value');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('getItems with a filter skips a malformed document instead of throwing', async () => {
+    await seedRawItem({
+      name: 'old-plain',
+      value: 'plain-text-value',
+      timestamp: 1,
+      userId: 'u1',
+      encrypted: false,
+      searchIndex: ['read'],
+    });
+    await seedItems([
+      { name: 'readable', value: 'readable-value', timestamp: 2, encrypted: false, userId: 'u1' },
+    ]);
+
+    const items = await getItems('u1', 'read');
+
+    expect(items.map((item) => item.name)).toEqual(['readable']);
   });
 
   it('retrieves all items for a user', async () => {
@@ -439,6 +485,22 @@ describe('Storage', () => {
       const items = await getItems('u1', 'pass');
       expect(items).toHaveLength(1);
       expect(items[0]?.name).toBe('Passport');
+    });
+  });
+
+  describe('shouldUseFirebaseEmulator', () => {
+    it('uses the emulator when the flag is on and the device is virtual', () => {
+      expect(shouldUseFirebaseEmulator('true', false)).toBe(true);
+    });
+
+    it('never uses the emulator on a physical device, even with the flag on', () => {
+      expect(shouldUseFirebaseEmulator('true', true)).toBe(false);
+    });
+
+    it('never uses the emulator when the flag is off or missing', () => {
+      expect(shouldUseFirebaseEmulator('false', false)).toBe(false);
+      expect(shouldUseFirebaseEmulator(undefined, false)).toBe(false);
+      expect(shouldUseFirebaseEmulator('false', true)).toBe(false);
     });
   });
 });

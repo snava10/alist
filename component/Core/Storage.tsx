@@ -1,5 +1,6 @@
 import { BackupCadence, MembershipType, UserSettings, AListItem } from './DataModel';
 import firestore from '@react-native-firebase/firestore';
+import * as Device from 'expo-device';
 import { EXPO_PUBLIC_FIREBASE_EMULATOR } from '@env';
 import auth from '@react-native-firebase/auth';
 import { Platform } from 'react-native';
@@ -60,9 +61,28 @@ export type StorageFirestore = {
   useEmulator?: (host: string, port: number) => void;
 };
 
+/**
+ * Whether Firestore and Auth should be routed to the local Firebase
+ * emulator. The emulator loopback addresses (10.0.2.2 on Android,
+ * 127.0.0.1 elsewhere) are only reachable from an emulator or
+ * simulator: on a physical device they are unreachable, so a dev
+ * bundle pointed at the emulator fails every Auth/Firestore call with
+ * a network error there. The emulator is therefore used only when
+ * the flag is on AND the app is not running on a physical device.
+ */
+export function shouldUseFirebaseEmulator(
+  envFlag: string | undefined,
+  isPhysicalDevice: boolean
+): boolean {
+  return envFlag === 'true' && !isPhysicalDevice;
+}
+
 function createFirestoreClient(): StorageFirestore {
   const client = firestore() as StorageFirestore;
-  if (EXPO_PUBLIC_FIREBASE_EMULATOR === 'true' && client.useEmulator) {
+  if (
+    shouldUseFirebaseEmulator(EXPO_PUBLIC_FIREBASE_EMULATOR, Device.isDevice) &&
+    client.useEmulator
+  ) {
     console.debug('Connecting to firebase emulator');
     if (Platform.OS === 'android') {
       console.debug('Operating System ', Platform.OS);
@@ -174,16 +194,36 @@ export async function addTimestampToItems(userid: string): Promise<void[]> {
  * Fetches all items for a user from Firestore.
  * @param userId The user ID to scope the query
  */
+/**
+ * Maps one query snapshot to items. One malformed document is skipped
+ * (and warned about, by document ID only) instead of failing the whole
+ * list: a bad document — for example a plaintext legacy value that is
+ * not valid base64 — must never hide the rest of the list, and the
+ * stored data is left untouched.
+ */
+async function mapQueryDocsToItems(
+  docs: Array<{ id: string; data: () => FirestoreDocData }>
+): Promise<Array<AListItem>> {
+  const items = await Promise.all(
+    docs.map(async (doc) => {
+      try {
+        return await mapFirestoreDataToItem(doc.data());
+      } catch {
+        console.warn(`Skipping item document "${doc.id}" that failed validation.`);
+        return null;
+      }
+    })
+  );
+  return items.filter((item): item is AListItem => item !== null);
+}
+
 export async function getAllItems(userId: string): Promise<Array<AListItem>> {
   const querySnapshot = await getFirestoreClient()
     .collection('Items')
     .where('userId', '==', userId)
     .get();
   if (querySnapshot.empty) return [];
-  const items = await Promise.all(
-    querySnapshot.docs.map((doc) => mapFirestoreDataToItem(doc.data()))
-  );
-  return items.filter((item): item is AListItem => item !== null);
+  return mapQueryDocsToItems(querySnapshot.docs);
 }
 
 export async function getItems(
@@ -204,10 +244,7 @@ export async function getItems(
 
   if (querySnapshot.empty) return [];
 
-  const items = await Promise.all(
-    querySnapshot.docs.map((doc) => mapFirestoreDataToItem(doc.data()))
-  );
-  return items.filter((item): item is AListItem => item !== null);
+  return mapQueryDocsToItems(querySnapshot.docs);
 }
 
 /**
