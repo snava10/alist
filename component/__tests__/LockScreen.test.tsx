@@ -18,7 +18,7 @@ import {
 import { VaultProfile } from '../Core/DataModel';
 
 const DEPS = { kdfIterations: 100 };
-const TEST_PASSWORD = 'correct horse';
+const TEST_PASSWORD = 'Correct Horse 1!';
 
 function makeStore() {
   const profiles = new Map<string, VaultProfile>();
@@ -59,13 +59,16 @@ function makeSecureStore() {
   return adapter;
 }
 
-function makeBiometric(overrides: Partial<BiometricAdapter> = {}): BiometricAdapter {
-  return {
+function makeBiometric(
+  overrides: Partial<BiometricAdapter> = {}
+): BiometricAdapter & { authenticate: jest.Mock } {
+  const adapter: BiometricAdapter = {
     hasHardware: async () => true,
     isEnrolled: async () => true,
-    authenticate: async () => true,
+    authenticate: jest.fn(async () => true),
     ...overrides,
   };
+  return adapter as BiometricAdapter & { authenticate: jest.Mock };
 }
 
 describe('LockScreen', () => {
@@ -75,7 +78,8 @@ describe('LockScreen', () => {
     await waitFor(() => {
       expect(screen.getByText('Create your vault password')).toBeTruthy();
     });
-    expect(screen.getByText(/cannot be recovered/)).toBeTruthy();
+    expect(screen.getByText(/Choose a master password/)).toBeTruthy();
+    expect(screen.getByText(/If you forget your master password/)).toBeTruthy();
   });
 
   it('prompts to unlock when a profile already exists', async () => {
@@ -87,18 +91,25 @@ describe('LockScreen', () => {
     });
   });
 
-  it('unlocks with the master password and clears it from the form', async () => {
+  it('creates a vault with a valid, confirmed master password and clears the form', async () => {
     const { store } = makeStore();
     renderLockScreen(store);
-    const input = screen.getByTestId('master-password-input');
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-master-password-input')).toBeTruthy();
+    });
+
     expect(screen.getByTestId('unlock-button')).toBeDisabled();
-    fireEvent.changeText(input, TEST_PASSWORD);
+    fireEvent.changeText(screen.getByTestId('master-password-input'), TEST_PASSWORD);
+    fireEvent.changeText(screen.getByTestId('confirm-master-password-input'), TEST_PASSWORD);
     expect(screen.getByTestId('unlock-button')).not.toBeDisabled();
     fireEvent.press(screen.getByTestId('unlock-button'));
     await waitFor(() => {
       expect(screen.getByTestId('vault-status')).toHaveTextContent('unlocked');
     });
     expect(screen.getByTestId('master-password-input').props.value).toBe('');
+    // Setup UI unmounts once the vault unlocks, so the confirm field
+    // being gone is itself the evidence the form was cleared.
+    expect(screen.queryByTestId('confirm-master-password-input')).toBeNull();
   });
 
   it('keeps the vault locked and shows an error on a wrong password', async () => {
@@ -112,9 +123,12 @@ describe('LockScreen', () => {
     });
     expect(screen.getByTestId('vault-status')).toHaveTextContent('locked');
     expect(screen.getByTestId('master-password-input').props.value).toBe('wrong horse');
+    expect(screen.queryByTestId('confirm-master-password-input')).toBeNull();
+    expect(screen.queryByTestId('master-password-requirements')).toBeNull();
+    expect(screen.queryByTestId('password-strength-indicator')).toBeNull();
   });
 
-  it('hides the biometric button when biometric unlock is unavailable', async () => {
+  it('does not render a biometric unlock button', async () => {
     const { store } = makeStore();
     renderLockScreen(store);
     await waitFor(() => {
@@ -123,54 +137,110 @@ describe('LockScreen', () => {
     expect(screen.queryByTestId('biometric-unlock-button')).toBeNull();
   });
 
-  it('unlocks with biometrics and falls back to the password form on failure', async () => {
+  it('prompts for biometrics automatically when available and unlocks', async () => {
     const { store } = makeStore();
     const secureStore = makeSecureStore();
     const biometric = makeBiometric();
     const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
     await enableBiometrics(unlocked.vaultKey, 'u1', store, { secureStore, biometric });
-    const first = renderLockScreen(store, { ...DEPS, secureStore, biometric });
-    await waitFor(() => {
-      expect(screen.getByTestId('biometric-unlock-button')).toBeTruthy();
-    });
-    fireEvent.press(screen.getByTestId('biometric-unlock-button'));
-    await waitFor(() => {
-      expect(screen.getByTestId('vault-status')).toHaveTextContent('unlocked');
-    });
-    first.unmount();
-
-    const failing = makeBiometric({ authenticate: async () => false });
-    const { store: store2 } = makeStore();
-    const unlocked2 = await unlockWithPassword(TEST_PASSWORD, 'u1', store2, DEPS);
-    await enableBiometrics(unlocked2.vaultKey, 'u1', store2, { secureStore, biometric });
-    const { unmount } = render(
-      <VaultProvider
-        userId="u1"
-        store={store2}
-        vaultDeps={{ ...DEPS, secureStore, biometric: failing }}
-      >
-        <StatusProbe />
-        <LockScreen />
-      </VaultProvider>
+    renderLockScreen(store, { ...DEPS, secureStore, biometric });
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('vault-status')).toHaveTextContent('unlocked');
+      },
+      { timeout: 3000 }
     );
-    await waitFor(() => {
-      expect(screen.getByTestId('biometric-unlock-button')).toBeTruthy();
+    expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+    expect(biometric.authenticate).toHaveBeenCalledWith('Unlock your vault');
+    expect(screen.queryByTestId('biometric-unlock-button')).toBeNull();
+  });
+
+  it('does not auto-prompt when biometric unlock is unavailable', async () => {
+    const { store } = makeStore();
+    const biometric = makeBiometric({
+      hasHardware: async () => false,
+      authenticate: jest.fn(async () => true),
     });
-    fireEvent.press(screen.getByTestId('biometric-unlock-button'));
+    renderLockScreen(store, { ...DEPS, biometric });
+    await waitFor(() => {
+      expect(screen.getByTestId('vault-status')).toBeTruthy();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(biometric.authenticate).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('biometric-unlock-button')).toBeNull();
+  });
+
+  it('falls back to the password form when biometric authentication fails, prompting only once', async () => {
+    const { store } = makeStore();
+    const secureStore = makeSecureStore();
+    const biometric = makeBiometric();
+    const failing = makeBiometric({ authenticate: jest.fn(async () => false) });
+    const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+    await enableBiometrics(unlocked.vaultKey, 'u1', store, { secureStore, biometric });
+    renderLockScreen(store, { ...DEPS, secureStore, biometric: failing });
     await waitFor(() => {
       expect(screen.getByTestId('lock-error')).toHaveTextContent(/biometric/i);
     });
     expect(screen.getByTestId('vault-status')).toHaveTextContent('locked');
     expect(screen.getByTestId('master-password-input')).toBeTruthy();
-    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(failing.authenticate).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('biometric-unlock-button')).toBeNull();
   });
 
   it('toggles password visibility', async () => {
     const { store } = makeStore();
     renderLockScreen(store);
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-master-password-input')).toBeTruthy();
+    });
     const input = screen.getByTestId('master-password-input');
     expect(input.props.secureTextEntry).toBe(true);
     fireEvent.press(screen.getByTestId('toggle-password-visibility'));
     expect(screen.getByTestId('master-password-input').props.secureTextEntry).toBe(false);
+    expect(screen.getByTestId('confirm-master-password-input').props.secureTextEntry).toBe(false);
+  });
+
+  it('shows the requirements and a weak strength for a short password', async () => {
+    const { store } = makeStore();
+    renderLockScreen(store);
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-master-password-input')).toBeTruthy();
+    });
+
+    fireEvent.changeText(screen.getByTestId('master-password-input'), 'abc');
+    expect(screen.getByTestId('password-strength-label')).toHaveTextContent('Strength: Weak');
+    expect(screen.getByTestId('requirement-min-length')).toHaveTextContent('At least 8 characters');
+    expect(screen.getByTestId('requirement-uppercase')).toHaveTextContent('A capital letter');
+    expect(screen.getByTestId('requirement-digit')).toHaveTextContent('A number');
+    expect(screen.getByTestId('requirement-special')).toHaveTextContent('A special character');
+    expect(screen.getByTestId('unlock-button')).toBeDisabled();
+  });
+
+  it('rates strength from fair to strong as the password grows', async () => {
+    const { store } = makeStore();
+    renderLockScreen(store);
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-master-password-input')).toBeTruthy();
+    });
+
+    fireEvent.changeText(screen.getByTestId('master-password-input'), 'Abcdef1!');
+    expect(screen.getByTestId('password-strength-label')).toHaveTextContent('Strength: Fair');
+    fireEvent.changeText(screen.getByTestId('master-password-input'), 'Correct Horse 1!');
+    expect(screen.getByTestId('password-strength-label')).toHaveTextContent('Strength: Strong');
+  });
+
+  it('blocks creation when the confirmation does not match', async () => {
+    const { store } = makeStore();
+    renderLockScreen(store);
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-master-password-input')).toBeTruthy();
+    });
+
+    fireEvent.changeText(screen.getByTestId('master-password-input'), TEST_PASSWORD);
+    fireEvent.changeText(screen.getByTestId('confirm-master-password-input'), 'Different 1!');
+    expect(screen.getByTestId('setup-error')).toHaveTextContent('Passwords do not match.');
+    expect(screen.getByTestId('unlock-button')).toBeDisabled();
+    expect(screen.getByTestId('vault-status')).toHaveTextContent('locked');
   });
 });

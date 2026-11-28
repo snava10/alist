@@ -11,11 +11,13 @@ import { AppState, AppStateStatus } from 'react-native';
 import { DEFAULT_AUTO_LOCK_MS } from './DataModel';
 import { getVaultProfile, saveVaultProfile } from './Storage';
 import {
+  MasterPasswordEvaluation,
   VaultDeps,
   VaultProfileStore,
   VaultUnlockError,
   disableBiometrics,
   enableBiometrics,
+  evaluateMasterPassword,
   isBiometricUnlockAvailable,
   lockVaultKey,
   unlockWithBiometrics,
@@ -38,6 +40,8 @@ export type VaultContextValue = {
   /** Changes the inactivity auto-lock delay. Ignored unless positive. */
   setAutoLockMs: (ms: number) => void;
   unlockWithPassword: (password: string) => Promise<boolean>;
+  /** Evaluates a candidate master password against the creation policy. */
+  evaluateMasterPassword: (password: string) => MasterPasswordEvaluation;
   unlockWithBiometrics: () => Promise<boolean>;
   enableBiometrics: () => Promise<void>;
   disableBiometrics: () => Promise<void>;
@@ -263,6 +267,7 @@ export function VaultProvider({
       autoLockMs: currentAutoLockMs,
       setAutoLockMs,
       unlockWithPassword: handleUnlockWithPassword,
+      evaluateMasterPassword,
       unlockWithBiometrics: handleUnlockWithBiometrics,
       enableBiometrics: handleEnableBiometrics,
       disableBiometrics: handleDisableBiometrics,

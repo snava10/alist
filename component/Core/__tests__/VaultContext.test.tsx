@@ -30,7 +30,7 @@ function makeStore() {
   return { store, profiles };
 }
 
-const TEST_PASSWORD = 'correct horse';
+const TEST_PASSWORD = 'Correct Horse 1!';
 const DEPS = { kdfIterations: 100 };
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 

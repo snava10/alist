@@ -11,8 +11,8 @@ appId: com.acorn.alist
 #    `adb -s emulator-5554 emu finger touch 1` from another terminal
 #    (or the emulator Extended Controls > Fingerprint sensor).
 #    Without an enrolled fingerprint, `isEnrolledAsync()` is false,
-#    the lock screen shows no biometric button, and this flow fails
-#    at that assertion — that failure means "not enrolled", not an
+#    no automatic biometric prompt appears, and this flow fails
+#    waiting for it — that failure means "not enrolled", not an
 #    app bug.
 # 3. The development server and the Firestore emulator running, as
 #    for the other Maestro flows.
@@ -90,15 +90,14 @@ appId: com.acorn.alist
 - tapOn: "Enable biometric unlock"
 - assertVisible: "Biometric unlock enabled."
 # Lock the vault by leaving the app: backgrounding triggers auto-lock.
-# Returning to the app must show the lock screen again, now with the
-# biometric button.
+# Returning to the app shows the lock screen again, and the system
+# BiometricPrompt appears automatically (there is no biometric
+# button to tap).
 - launchApp:
     appId: com.google.android.documentsui
 - launchApp:
     appId: com.acorn.alist
 - assertVisible: "Unlock your vault"
-- assertVisible: "Unlock with biometrics"
-- tapOn: "Unlock with biometrics"
 # The system BiometricPrompt is now showing. The runner fires
 # `adb emu finger touch 1` when it sees the fingerprint sensor
 # prompt; the vault unlocks and Home shows again.

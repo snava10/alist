@@ -1031,4 +1031,20 @@ describe('Storage', () => {
       expect(stored.data()).not.toHaveProperty('searchIndex');
     });
   });
+
+  describe('shouldUseFirebaseEmulator', () => {
+    it('uses the emulator when the flag is on and the device is virtual', () => {
+      expect(shouldUseFirebaseEmulator('true', false)).toBe(true);
+    });
+
+    it('never uses the emulator on a physical device, even with the flag on', () => {
+      expect(shouldUseFirebaseEmulator('true', true)).toBe(false);
+    });
+
+    it('never uses the emulator when the flag is off or missing', () => {
+      expect(shouldUseFirebaseEmulator('false', false)).toBe(false);
+      expect(shouldUseFirebaseEmulator(undefined, false)).toBe(false);
+      expect(shouldUseFirebaseEmulator('false', true)).toBe(false);
+    });
+  });
 });

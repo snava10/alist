@@ -33,7 +33,9 @@ import {
  * biometrics never store the master password, and the SecureStore
  * entry holds only a wrapping key, never the Vault Key itself. The
  * biometric prompt gates every biometric unlock, and any failure
- * falls back to the master-password form. Residual risk (transformation
+ * falls back to the master-password form. The prompt also offers the
+ * device credential (PIN/pattern/password) alongside biometrics, so
+ * the device credential can unlock through it too. Residual risk (transformation
  * plan §5.4): until hardware backing is proven on a device, a
  * SecureStore-held wrapping key is exportable by a privileged process.
  * Device enrolment is a separate step; this module knows nothing
@@ -80,6 +82,77 @@ export type VaultDeps = {
 /** AAD binding the wrapped Vault Key to its purpose. */
 export const VAULT_KEY_WRAP_AAD = 'aguslist:vault-key:v1';
 
+/** Minimum length for a newly created master password. */
+export const MASTER_PASSWORD_MIN_LENGTH = 8;
+
+export type MasterPasswordRequirementKey = 'minLength' | 'uppercase' | 'digit' | 'special';
+
+export type PasswordStrength = 'weak' | 'fair' | 'good' | 'strong';
+
+/**
+ * Result of evaluating a candidate master password. The evaluation
+ * never echoes the password itself. Strength is an estimate from
+ * length and character variety only: it does not detect common,
+ * reused, or breached passwords, and strength is not validity — an
+ * invalid password can still rate higher than 'weak' on length and
+ * variety alone. Character classes are ASCII: uppercase is A–Z,
+ * digits are 0–9, and "special" is any character that is not an
+ * ASCII letter or digit.
+ */
+export type MasterPasswordEvaluation = {
+  isValid: boolean;
+  strength: PasswordStrength;
+  meetsMinLength: boolean;
+  hasUppercase: boolean;
+  hasDigit: boolean;
+  hasSpecial: boolean;
+  hasLowercase: boolean;
+  missingRequirements: MasterPasswordRequirementKey[];
+};
+
+export function evaluateMasterPassword(password: string): MasterPasswordEvaluation {
+  const meetsMinLength = password.length >= MASTER_PASSWORD_MIN_LENGTH;
+  const hasUppercase = /[A-Z]/.test(password);
+  const hasDigit = /[0-9]/.test(password);
+  const hasSpecial = /[^A-Za-z0-9]/.test(password);
+  const hasLowercase = /[a-z]/.test(password);
+  const missingRequirements: MasterPasswordRequirementKey[] = [];
+  if (!meetsMinLength) {
+    missingRequirements.push('minLength');
+  }
+  if (!hasUppercase) {
+    missingRequirements.push('uppercase');
+  }
+  if (!hasDigit) {
+    missingRequirements.push('digit');
+  }
+  if (!hasSpecial) {
+    missingRequirements.push('special');
+  }
+  const variety = [hasLowercase, hasUppercase, hasDigit, hasSpecial].filter(Boolean).length;
+  const isValid = missingRequirements.length === 0;
+  let strength: PasswordStrength;
+  if (password.length >= 16 && variety === 4) {
+    strength = 'strong';
+  } else if (password.length >= 12 && variety >= 3) {
+    strength = 'good';
+  } else if (isValid || (password.length >= MASTER_PASSWORD_MIN_LENGTH && variety >= 3)) {
+    strength = 'fair';
+  } else {
+    strength = 'weak';
+  }
+  return {
+    isValid,
+    strength,
+    meetsMinLength,
+    hasUppercase,
+    hasDigit,
+    hasSpecial,
+    hasLowercase,
+    missingRequirements,
+  };
+}
+
 /** AAD binding the biometric-wrapped Vault Key to its purpose. */
 export const BIOMETRIC_KEY_WRAP_AAD = 'aguslist:biometric:v1';
 
@@ -91,9 +164,21 @@ function defaultBiometricAdapter(): BiometricAdapter {
     hasHardware: () => LocalAuthentication.hasHardwareAsync(),
     isEnrolled: () => LocalAuthentication.isEnrolledAsync(),
     authenticate: async (promptMessage: string) => {
+      // biometricsSecurityLevel 'weak' accepts every enrolled
+      // biometric the system offers: strong (fingerprint, 3D face)
+      // and weak (2D face) alike; the system prompt presents
+      // whichever biometrics are enrolled, there is no in-app
+      // selector. disableDeviceFallback must stay false: with it
+      // true and no cancel label, Android builds a biometric-only
+      // prompt with no negative button and no device-credential
+      // path, which fails. With it false, the prompt also offers
+      // the device credential (PIN/pattern/password) as a fallback.
+      // Trade-off, stated plainly: the device credential then also
+      // unlocks the vault through this prompt, not only biometrics.
       const result = await LocalAuthentication.authenticateAsync({
         promptMessage,
-        disableDeviceFallback: true,
+        disableDeviceFallback: false,
+        biometricsSecurityLevel: 'weak',
       });
       return result.success;
     },
@@ -163,6 +248,14 @@ async function createProfile(
   store: VaultProfileStore,
   deps: VaultDeps
 ): Promise<UnlockResult> {
+  // The policy gates creation only: a profile created before the
+  // policy existed still unlocks with its original password, so
+  // existing users are never locked out by this check.
+  if (!evaluateMasterPassword(password).isValid) {
+    throw new VaultUnlockError(
+      'The master password must be at least 8 characters long and include a capital letter, a number, and a special character.'
+    );
+  }
   const salt = randomBytes(SALT_LENGTH);
   const kdf: KdfParams = {
     kdf: 'pbkdf2-hmac-sha256',

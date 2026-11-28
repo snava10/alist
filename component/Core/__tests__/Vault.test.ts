@@ -1,6 +1,8 @@
+import * as LocalAuthentication from 'expo-local-authentication';
 import { VaultProfile } from '../DataModel';
 import {
   BIOMETRIC_WRAPPING_KEY_ALIAS,
+  MASTER_PASSWORD_MIN_LENGTH,
   VAULT_KEY_WRAP_AAD,
   BiometricAdapter,
   SecureStoreAdapter,
@@ -8,6 +10,7 @@ import {
   VaultUnlockError,
   disableBiometrics,
   enableBiometrics,
+  evaluateMasterPassword,
   isBiometricUnlockAvailable,
   lockVaultKey,
   unlockWithBiometrics,
@@ -15,14 +18,16 @@ import {
 } from '../Vault';
 import {
   base64ToBytes,
+  bytesToBase64,
   computeVerifier,
   deriveMasterKey,
   randomBytes,
   unwrapKey,
   VAULT_KEY_LENGTH,
+  wrapKey,
 } from '../VaultCrypto';
 
-const PASSWORD = 'correct horse battery staple';
+const PASSWORD = 'Correct Horse 1!';
 const DEPS = { kdfIterations: 100 };
 
 function makeStore() {
@@ -195,8 +200,8 @@ describe('unlockWithPassword', () => {
 
   it('unlocks stably with a unicode password and rejects a different one', async () => {
     const { store } = makeStore();
-    const first = await unlockWithPassword('pässwörd 🔑', 'u1', store, DEPS);
-    const second = await unlockWithPassword('pässwörd 🔑', 'u1', store, DEPS);
+    const first = await unlockWithPassword('Pässwörd 🔑1A!', 'u1', store, DEPS);
+    const second = await unlockWithPassword('Pässwörd 🔑1A!', 'u1', store, DEPS);
     expect(second.vaultKey).toEqual(first.vaultKey);
     await expect(unlockWithPassword('password', 'u1', store, DEPS)).rejects.toThrow(/incorrect/);
   });
@@ -408,5 +413,97 @@ describe('biometric unlock', () => {
         },
       })
     ).resolves.toBe(false);
+  });
+
+  it('offers weak biometrics and the device credential through the default adapter', async () => {
+    const { store } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await enableForUser(store, adapter, makeBiometric());
+    const hasHardware = LocalAuthentication.hasHardwareAsync as jest.Mock;
+    const isEnrolled = LocalAuthentication.isEnrolledAsync as jest.Mock;
+    const authenticate = LocalAuthentication.authenticateAsync as jest.Mock;
+    hasHardware.mockResolvedValue(true);
+    isEnrolled.mockResolvedValue(true);
+    authenticate.mockResolvedValue({ success: true });
+    try {
+      const result = await unlockWithBiometrics('u1', store, { secureStore: adapter });
+      expect(result.vaultKey).toEqual(unlocked.vaultKey);
+      expect(authenticate).toHaveBeenCalledWith({
+        promptMessage: 'Unlock your vault',
+        disableDeviceFallback: false,
+        biometricsSecurityLevel: 'weak',
+      });
+    } finally {
+      hasHardware.mockResolvedValue(false);
+      isEnrolled.mockResolvedValue(false);
+      authenticate.mockResolvedValue({ success: false });
+    }
+  });
+});
+
+describe('master password policy', () => {
+  it('requires at least 8 characters', () => {
+    expect(MASTER_PASSWORD_MIN_LENGTH).toBe(8);
+    expect(evaluateMasterPassword('Ab1!').isValid).toBe(false);
+    expect(evaluateMasterPassword('Ab1!').missingRequirements).toContain('minLength');
+    expect(evaluateMasterPassword('Abcdef1!').isValid).toBe(true);
+  });
+
+  it('requires each character class, naming each missing one', () => {
+    expect(evaluateMasterPassword('abcdef1!').missingRequirements).toEqual(['uppercase']);
+    expect(evaluateMasterPassword('ABCDEF1!').missingRequirements).toEqual([]);
+    expect(evaluateMasterPassword('Abcdefg!').missingRequirements).toEqual(['digit']);
+    expect(evaluateMasterPassword('Abcdefg1').missingRequirements).toEqual(['special']);
+    expect(evaluateMasterPassword('Abcdefg1').isValid).toBe(false);
+  });
+
+  it('rates strength from length and character variety, not from validity alone', () => {
+    expect(evaluateMasterPassword('abc').strength).toBe('weak');
+    expect(evaluateMasterPassword('Abcdef1!').strength).toBe('fair');
+    expect(evaluateMasterPassword('Abcdefghij12!').strength).toBe('good');
+    expect(evaluateMasterPassword('Correct Horse 1!').strength).toBe('strong');
+    expect(evaluateMasterPassword('passwordpassword').strength).toBe('weak');
+  });
+
+  it('never echoes the password in the evaluation', () => {
+    const evaluation = evaluateMasterPassword('Abcdef1!');
+    expect(JSON.stringify(evaluation)).not.toContain('Abcdef1!');
+  });
+
+  it('rejects weak passwords when creating a profile and stores nothing', async () => {
+    const { store, profiles } = makeStore();
+    for (const weak of ['short1!', 'alllowercase1!', 'ALLUPPERCASE1', 'Abcdefgh!', 'Abcdefgh1']) {
+      await expect(unlockWithPassword(weak, 'u1', store, DEPS)).rejects.toThrow(
+        /at least 8 characters.*capital letter.*number.*special character/i
+      );
+    }
+    expect(profiles.has('u1')).toBe(false);
+  });
+
+  it('still unlocks a pre-existing profile whose password predates the policy', async () => {
+    const { store } = makeStore();
+    const weak = 'oldweak';
+    const salt = randomBytes(16);
+    const masterKey = await deriveMasterKey(weak, salt, { iterations: 100, dkLen: 32 });
+    const vaultKey = randomBytes(VAULT_KEY_LENGTH);
+    const wrapped = wrapKey(vaultKey, masterKey, VAULT_KEY_WRAP_AAD);
+    await store.saveVaultProfile({
+      userId: 'u1',
+      schemaVersion: 1,
+      kdf: {
+        kdf: 'pbkdf2-hmac-sha256',
+        salt: bytesToBase64(salt),
+        iterations: 100,
+        dkLen: 32,
+        version: 1,
+      },
+      verifier: computeVerifier(masterKey),
+      wrappedVaultKey: wrapped.ciphertext,
+      wrappedVaultKeyNonce: wrapped.nonce,
+      biometricEnabled: false,
+    });
+    const result = await unlockWithPassword(weak, 'u1', store, DEPS);
+    expect(result.vaultKey).toEqual(vaultKey);
+    expect(result.isNewProfile).toBe(false);
   });
 });

@@ -25,6 +25,7 @@ module.exports = {
     'expo-device': '<rootDir>/__mocks__/expo-device.js',
     'expo-crypto': '<rootDir>/__mocks__/expo-crypto.js',
     'expo-local-authentication': '<rootDir>/__mocks__/expo-local-authentication.js',
+    'expo-device': '<rootDir>/__mocks__/expo-device.js',
     'react-native-quick-crypto': '<rootDir>/__mocks__/react-native-quick-crypto.js',
   },
   transformIgnorePatterns: [

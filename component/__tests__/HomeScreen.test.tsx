@@ -21,7 +21,7 @@ import { VaultProfileStore, unlockWithPassword } from '../Core/Vault';
 import { VaultProfile } from '../Core/DataModel';
 
 const Stack = createNativeStackNavigator();
-const PASSWORD = 'correct horse';
+const PASSWORD = 'Correct Horse 1!';
 const DEPS = { kdfIterations: 100 };
 
 const mockUser = {
