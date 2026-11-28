@@ -50,6 +50,7 @@ const mockSetAutoLockMs = jest.fn();
 const mockVaultLock = jest.fn();
 const mockVaultKey = new Uint8Array(32);
 let mockMigrationReport: any = null;
+let mockBiometricAvailable = false;
 
 jest.mock('../Core/VaultContext', () => ({
   useVaultContextOptional: () => ({
@@ -57,7 +58,7 @@ jest.mock('../Core/VaultContext', () => ({
     locked: false,
     vaultKey: mockVaultKey,
     migrationReport: mockMigrationReport,
-    biometricAvailable: false,
+    biometricAvailable: mockBiometricAvailable,
     autoLockMs: 300_000,
     enableBiometrics: mockEnableBiometrics,
     disableBiometrics: mockDisableBiometrics,
@@ -148,6 +149,55 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
     expect(screen.getByText('5 min')).toBeTruthy();
     expect(screen.queryByTestId('auto-lock-5m')).toBeNull();
+  });
+
+  it('enables biometric unlock when the switch is turned on', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('biometric-toggle-button')).toBeTruthy();
+    });
+    fireEvent(screen.getByTestId('biometric-toggle-button'), 'valueChange', true);
+    await waitFor(() => expect(mockEnableBiometrics).toHaveBeenCalled());
+    expect(screen.getByTestId('biometric-status')).toHaveTextContent('Biometric unlock enabled.');
+  });
+
+  it('disables biometric unlock when the switch is turned off', async () => {
+    mockBiometricAvailable = true;
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('biometric-toggle-button')).toBeTruthy();
+      });
+      fireEvent(screen.getByTestId('biometric-toggle-button'), 'valueChange', false);
+      await waitFor(() => expect(mockDisableBiometrics).toHaveBeenCalled());
+      expect(screen.getByTestId('biometric-status')).toHaveTextContent(
+        'Biometric unlock disabled.'
+      );
+    } finally {
+      mockBiometricAvailable = false;
+    }
+  });
+
+  it('renders the biometric row as a switch reflecting availability', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByRole('switch')).toBeTruthy();
+    });
+    expect(screen.getByRole('switch').props.value).toBe(false);
+
+    mockBiometricAvailable = true;
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.getAllByRole('switch')[0]?.props.value).toBe(true);
+      });
+    } finally {
+      mockBiometricAvailable = false;
+    }
   });
 
   it('falls back to providerData displayName when user.displayName is null', async () => {
