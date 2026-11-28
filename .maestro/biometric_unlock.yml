@@ -1,0 +1,110 @@
+appId: com.acorn.alist
+---
+# Biometric unlock flow.
+#
+# Prerequisites (the flow cannot create these by itself):
+# 1. An emulator with a fingerprint sensor (the Pixel_7 AVD has one).
+# 2. A fingerprint enrolled for finger id 1. Enroll it once in the
+#    emulator: Settings > Security & privacy > Device unlock >
+#    Fingerprint, set a PIN first, then touch the sensor at each
+#    capture — during enrollment, touch it with
+#    `adb -s emulator-5554 emu finger touch 1` from another terminal
+#    (or the emulator Extended Controls > Fingerprint sensor).
+#    Without an enrolled fingerprint, `isEnrolledAsync()` is false,
+#    the lock screen shows no biometric button, and this flow fails
+#    at that assertion — that failure means "not enrolled", not an
+#    app bug.
+# 3. The development server and the Firestore emulator running, as
+#    for the other Maestro flows.
+# 4. A clean Firestore state (restart the emulator suite) or a vault
+#    profile whose master password is the test password below. The
+#    flow uses the same master password on every run: the first run
+#    creates the vault with it, later runs unlock with it.
+#
+# Do NOT run this file directly with `maestro test`: Maestro YAML
+# cannot press the fingerprint sensor. The biometric prompt is
+# answered by the companion runner, which fires the touch while the
+# prompt is showing:
+#   .maestro/run-biometric-test.sh
+# That script polls the UI hierarchy for the prompt and runs
+# `adb emu finger touch 1`, then reports Maestro's result.
+#
+# Test-only master password: TestVault123!
+- launchApp:
+    appId: com.acorn.alist
+    clearState: true
+# The development build opens on the dev-server home screen after a
+# cold start; wait for its content before tapping the server row, or
+# the tap runs against an empty hierarchy and the bundle never loads.
+- extendedWaitUntil:
+    visible: "DEVELOPMENT SERVERS"
+    timeout: 60000
+- tapOn:
+    text: ".*:8081"
+    optional: true
+- extendedWaitUntil:
+    visible: ".*Runtime version.*"
+    timeout: 60000
+    optional: true
+- tapOn:
+    text: "^Continue$"
+    optional: true
+- tapOn:
+    text: "Close"
+    optional: true
+- extendedWaitUntil:
+    visible: "Sign in with email"
+    timeout: 120000
+- assertVisible: "Sign in with email"
+- tapOn: "Email"
+- inputText: "test@alist.local"
+- hideKeyboard
+- tapOn: "Password"
+- inputText: "TestUser123!"
+- hideKeyboard
+- tapOn: "Sign in with email"
+# Master password (Step 8 lock screen). The title is "Create your vault
+# password" on first run and "Unlock your vault" afterwards; the form
+# and the Unlock button are the same either way.
+# Note: Maestro matches the whole element text, so the pattern needs
+# the trailing wildcard to match the full description sentence.
+- extendedWaitUntil:
+    visible: "Your vault is locked.*"
+    timeout: 120000
+- tapOn: "Master password"
+- inputText: "TestVault123!"
+- hideKeyboard
+- tapOn:
+    text: "^Unlock$"
+# Home is showing once the tabs are visible. Do not assert the empty
+# prompt here: a populated vault shows its items instead, and this
+# flow must stay runnable on repeat runs against the same emulator.
+- extendedWaitUntil:
+    visible: "Profile"
+    timeout: 120000
+# Enable biometric unlock in Profile. This stores only a wrapping key
+# in SecureStore and a wrapped copy of the Vault Key in the profile;
+# it never stores the master password.
+- tapOn: "Profile"
+- assertVisible: "Backup Old"
+- tapOn: "Enable biometric unlock"
+- assertVisible: "Biometric unlock enabled."
+# Lock the vault by leaving the app: backgrounding triggers auto-lock.
+# Returning to the app must show the lock screen again, now with the
+# biometric button.
+- launchApp:
+    appId: com.google.android.documentsui
+- launchApp:
+    appId: com.acorn.alist
+- assertVisible: "Unlock your vault"
+- assertVisible: "Unlock with biometrics"
+- tapOn: "Unlock with biometrics"
+# The system BiometricPrompt is now showing. The runner fires
+# `adb emu finger touch 1` when it sees the fingerprint sensor
+# prompt; the vault unlocks and Home shows again.
+- extendedWaitUntil:
+    visible: ".*fingerprint sensor.*"
+    timeout: 30000
+- extendedWaitUntil:
+    visible: "Profile"
+    timeout: 120000
