@@ -153,11 +153,24 @@ describe('ProfileScreen - Rendering Tests', () => {
   it('changes the auto-lock delay when an auto-lock option is pressed', async () => {
     renderProfileScreen({ user: mockUser });
 
+    expect(screen.queryByTestId('auto-lock-1m')).toBeNull();
+    fireEvent.press(screen.getByTestId('auto-lock-dropdown'));
     await waitFor(() => {
       expect(screen.getByTestId('auto-lock-1m')).toBeTruthy();
     });
     fireEvent.press(screen.getByTestId('auto-lock-1m'));
     expect(mockSetAutoLockMs).toHaveBeenCalledWith(60_000);
+    expect(screen.queryByTestId('auto-lock-1m')).toBeNull();
+  });
+
+  it('shows the current auto-lock delay on the collapsed dropdown row', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auto-lock-dropdown')).toBeTruthy();
+    });
+    expect(screen.getByText('5 min')).toBeTruthy();
+    expect(screen.queryByTestId('auto-lock-5m')).toBeNull();
   });
 
   it('falls back to providerData displayName when user.displayName is null', async () => {

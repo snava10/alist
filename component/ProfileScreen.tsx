@@ -10,6 +10,12 @@ import { useVaultContextOptional } from './Core/VaultContext';
 import { exportItemsToCsv } from './Core/CsvExport';
 import analytics from '@react-native-firebase/analytics';
 
+const AUTO_LOCK_OPTIONS = [
+  { label: '1 min', ms: 60_000, testID: 'auto-lock-1m' },
+  { label: '5 min', ms: 300_000, testID: 'auto-lock-5m' },
+  { label: '15 min', ms: 900_000, testID: 'auto-lock-15m' },
+] as const;
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export default function ProfileScreen({ route }: any) {
   const [user, setUser] = useState(route.params.user);
@@ -22,8 +28,12 @@ export default function ProfileScreen({ route }: any) {
   const [exportStatus, setExportStatus] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [biometricStatus, setBiometricStatus] = useState('');
+  const [autoLockOpen, setAutoLockOpen] = useState(false);
 
   const vault = useVaultContextOptional();
+  const selectedAutoLockLabel = AUTO_LOCK_OPTIONS.find(
+    (option) => option.ms === vault?.autoLockMs
+  )?.label;
 
   const migrationReport = vault?.migrationReport;
   // The legacy plaintext export was a safety net while migration was
@@ -99,12 +109,13 @@ export default function ProfileScreen({ route }: any) {
         ) : null}
         {vault && vault.locked === false ? (
           <>
-            <Text style={styles.sectionTitle}>Vault</Text>
+            <Text style={styles.sectionTitle}>Security</Text>
             <View style={styles.card}>
               <SettingsRow
                 label="Biometric unlock"
                 toggleValue={vault.biometricAvailable}
                 testID="biometric-toggle-button"
+                showDivider
                 accessibilityLabel={
                   vault.biometricAvailable ? 'Disable biometric unlock' : 'Enable biometric unlock'
                 }
@@ -124,30 +135,36 @@ export default function ProfileScreen({ route }: any) {
                   }
                 }}
               />
+              <SettingsRow
+                label="Auto-lock after"
+                value={selectedAutoLockLabel}
+                testID="auto-lock-dropdown"
+                accessibilityLabel={`Auto-lock after, currently ${selectedAutoLockLabel ?? 'unset'}`}
+                onPress={() => setAutoLockOpen((open) => !open)}
+                showDivider={autoLockOpen}
+              />
+              {autoLockOpen
+                ? AUTO_LOCK_OPTIONS.map((option, index, options) => (
+                    <SettingsRow
+                      key={option.testID}
+                      label={option.label}
+                      value={vault.autoLockMs === option.ms ? '✓' : undefined}
+                      testID={option.testID}
+                      accessibilityLabel={`Auto-lock after ${option.label}`}
+                      onPress={() => {
+                        vault.setAutoLockMs(option.ms);
+                        setAutoLockOpen(false);
+                      }}
+                      showDivider={index < options.length - 1}
+                    />
+                  ))
+                : null}
             </View>
             {biometricStatus ? (
               <Text testID="biometric-status" style={styles.statusText}>
                 {biometricStatus}
               </Text>
             ) : null}
-            <Text style={styles.sectionTitle}>Auto-lock</Text>
-            <View style={styles.card}>
-              {[
-                { label: '1 min', ms: 60_000, testID: 'auto-lock-1m' },
-                { label: '5 min', ms: 300_000, testID: 'auto-lock-5m' },
-                { label: '15 min', ms: 900_000, testID: 'auto-lock-15m' },
-              ].map((option, index, options) => (
-                <SettingsRow
-                  key={option.testID}
-                  label={option.label}
-                  value={vault.autoLockMs === option.ms ? '✓' : undefined}
-                  testID={option.testID}
-                  accessibilityLabel={`Auto-lock after ${option.label}`}
-                  onPress={() => vault.setAutoLockMs(option.ms)}
-                  showDivider={index < options.length - 1}
-                />
-              ))}
-            </View>
           </>
         ) : null}
       </ScrollView>
