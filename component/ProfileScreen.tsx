@@ -1,10 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import auth from '@react-native-firebase/auth';
 import AuthenticationComponent from './Login/AuthenticationComponent';
-import { View, Text, Pressable } from 'react-native';
-import globalStyles from './Core/GlobalStyles';
-import { BackupCadence, HomeTabParamList } from './Core/DataModel';
-import Ionicons from '@expo/vector-icons/Ionicons';
+import { View, Text, Pressable, ScrollView, StyleSheet, Switch } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmationModal from './ConfirmationModal';
 import { FirebaseAuthTypes } from '@react-native-firebase/auth';
@@ -12,9 +9,6 @@ import { deleteVaultItems } from './Core/Storage';
 import { useVaultContextOptional } from './Core/VaultContext';
 import { exportItemsToCsv } from './Core/CsvExport';
 import analytics from '@react-native-firebase/analytics';
-import { NavigationProp, useNavigation } from '@react-navigation/native';
-
-type NavigationType = NavigationProp<HomeTabParamList>;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export default function ProfileScreen({ route }: any) {
@@ -29,7 +23,6 @@ export default function ProfileScreen({ route }: any) {
   const [isExporting, setIsExporting] = useState(false);
   const [biometricStatus, setBiometricStatus] = useState('');
 
-  const navigation = useNavigation<NavigationType>();
   const vault = useVaultContextOptional();
 
   const migrationReport = vault?.migrationReport;
@@ -40,57 +33,27 @@ export default function ProfileScreen({ route }: any) {
   // provider already exposes; no vault or migration logic changes.
   const showLegacyExport = !migrationReport || migrationReport.pending > 0;
 
-  Object.values(BackupCadence).map((i) => {
-    if (i === BackupCadence.INSTANT) {
-      return {
-        label: i,
-        value: i,
-        disabled: true,
-        icon: () => <Ionicons name="ribbon" />,
-      };
-    }
-    return { label: i, value: i };
-  });
-
   const insets = useSafeAreaInsets();
 
   useEffect(() => {
     setIsLoggedIn(user && !user.isAnonymous);
   });
 
-  const displayNameComponent = () => {
-    var displayName = user?.displayName;
-    if (!displayName && user?.providerData) {
-      for (const userInfo of user?.providerData) {
-        displayName = userInfo.displayName;
-        if (displayName) {
-          console.log(userInfo.providerId);
-          break;
-        }
+  let displayName = user?.displayName;
+  if (!displayName && user?.providerData) {
+    for (const userInfo of user.providerData) {
+      displayName = userInfo.displayName;
+      if (displayName) {
+        break;
       }
     }
-
-    return (
-      <View
-        style={
-          (globalStyles.profileBannerContainer,
-          [{ flex: 0.2, justifyContent: 'center', alignItems: 'center' }])
-        }
-      >
-        <Text style={{ fontWeight: 'bold', fontSize: 20 }}>{displayName ?? ''}</Text>
-        {__DEV__ && user?.uid ? <Text>Debug UID: {user.uid}</Text> : null}
-      </View>
-    );
-  };
+  }
 
   return (
     <View
       style={[
+        styles.root,
         {
-          paddingHorizontal: 10,
-          alignItems: 'center',
-          flex: 1,
-          backgroundColor: '#fff',
           paddingTop: insets.top,
           paddingBottom: insets.bottom,
           paddingLeft: insets.left,
@@ -98,127 +61,97 @@ export default function ProfileScreen({ route }: any) {
         },
       ]}
     >
-      {isLoggedIn ? (
-        <>
-          {displayNameComponent()}
-          <View
-            style={{
-              flex: 0.8,
-              flexDirection: 'column',
-              alignItems: 'center',
-            }}
-          >
-            {showLegacyExport ? (
-              <>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    backgroundColor: '#f0f0f0',
-                    width: 350,
-                    borderRadius: 8,
-                    padding: 10,
-                    height: 70,
-                    alignContent: 'space-between',
-                  }}
-                >
-                  <View style={{ flex: 0.5, justifyContent: 'center' }}>
-                    <Text style={globalStyles.profileTextLabel}>Export</Text>
-                  </View>
-                  <View style={{ flex: 0.5, justifyContent: 'center' }}>
-                    <Pressable
-                      disabled={isExporting}
-                      style={[globalStyles.button, globalStyles.button.primary.main]}
-                      onPress={() => {
-                        setShowExportModal(true);
-                      }}
-                    >
-                      <Text style={globalStyles.button.text.default}>Backup Old</Text>
-                    </Pressable>
-                  </View>
-                </View>
-                {exportStatus ? (
-                  <Text
-                    testID="export-status"
-                    style={{ marginTop: 10, fontSize: 14, textAlign: 'center' }}
-                  >
-                    {exportStatus}
-                  </Text>
-                ) : null}
-              </>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <Text style={styles.title}>Settings</Text>
+        <Text style={styles.sectionTitle}>Profile</Text>
+        <View style={styles.card}>
+          <SettingsRow
+            label="Name"
+            value={displayName ?? ''}
+            showDivider={Boolean(__DEV__ && user?.uid)}
+          />
+          {__DEV__ && user?.uid ? (
+            <Text style={styles.debugText}>{`Debug UID: ${user.uid}`}</Text>
+          ) : null}
+        </View>
+        {showLegacyExport ? (
+          <>
+            <View style={styles.card}>
+              <SettingsRow
+                label="Export"
+                value="Backup Old"
+                disabled={isExporting}
+                onPress={() => {
+                  setShowExportModal(true);
+                }}
+              />
+            </View>
+            {exportStatus ? (
+              <Text testID="export-status" style={styles.statusText}>
+                {exportStatus}
+              </Text>
             ) : null}
-            {vault && vault.locked === false ? (
-              <View style={{ marginTop: 16, alignItems: 'center' }}>
-                <Pressable
-                  testID="biometric-toggle-button"
-                  accessibilityLabel={
-                    vault.biometricAvailable
-                      ? 'Disable biometric unlock'
-                      : 'Enable biometric unlock'
-                  }
-                  style={[globalStyles.button, globalStyles.button.primary.main]}
-                  onPress={async () => {
-                    try {
-                      if (vault.biometricAvailable) {
-                        await vault.disableBiometrics();
-                        setBiometricStatus('Biometric unlock disabled.');
-                      } else {
-                        await vault.enableBiometrics();
-                        setBiometricStatus('Biometric unlock enabled.');
-                      }
-                    } catch {
-                      setBiometricStatus(
-                        'Could not change biometric unlock. Try your master password on the lock screen.'
-                      );
+          </>
+        ) : null}
+        {vault && vault.locked === false ? (
+          <>
+            <Text style={styles.sectionTitle}>Vault</Text>
+            <View style={styles.card}>
+              <SettingsRow
+                label="Biometric unlock"
+                toggleValue={vault.biometricAvailable}
+                testID="biometric-toggle-button"
+                accessibilityLabel={
+                  vault.biometricAvailable ? 'Disable biometric unlock' : 'Enable biometric unlock'
+                }
+                onToggle={async (enabled) => {
+                  try {
+                    if (enabled) {
+                      await vault.enableBiometrics();
+                      setBiometricStatus('Biometric unlock enabled.');
+                    } else {
+                      await vault.disableBiometrics();
+                      setBiometricStatus('Biometric unlock disabled.');
                     }
-                  }}
-                >
-                  <Text style={globalStyles.button.text.default}>
-                    {vault.biometricAvailable
-                      ? 'Disable biometric unlock'
-                      : 'Enable biometric unlock'}
-                  </Text>
-                </Pressable>
-                {biometricStatus ? (
-                  <Text testID="biometric-status" style={{ marginTop: 8, fontSize: 14 }}>
-                    {biometricStatus}
-                  </Text>
-                ) : null}
-                <Text style={{ marginTop: 16, fontSize: 14 }}>Auto-lock after</Text>
-                <View style={{ flexDirection: 'row', marginTop: 8 }}>
-                  {[
-                    { label: '1 min', ms: 60_000, testID: 'auto-lock-1m' },
-                    { label: '5 min', ms: 300_000, testID: 'auto-lock-5m' },
-                    { label: '15 min', ms: 900_000, testID: 'auto-lock-15m' },
-                  ].map((option) => (
-                    <Pressable
-                      key={option.testID}
-                      testID={option.testID}
-                      accessibilityLabel={`Auto-lock after ${option.label}`}
-                      style={[
-                        globalStyles.button,
-                        vault.autoLockMs === option.ms
-                          ? globalStyles.button.primary.main
-                          : globalStyles.button.primary.light,
-                        { marginHorizontal: 4 },
-                      ]}
-                      onPress={() => vault.setAutoLockMs(option.ms)}
-                    >
-                      <Text style={globalStyles.button.text.default}>{option.label}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-                {vault.migrationReport && vault.migrationReport.legacyTotal > 0 ? (
-                  <Text testID="migration-status" style={{ marginTop: 16, fontSize: 14 }}>
-                    {`${vault.migrationReport.legacyTotal} older items found: ${vault.migrationReport.migrated} moved to the vault, ${vault.migrationReport.quarantined} kept in their original place, ${vault.migrationReport.pending} pending.`}
-                  </Text>
-                ) : null}
-              </View>
+                  } catch {
+                    setBiometricStatus(
+                      'Could not change biometric unlock. Try your master password on the lock screen.'
+                    );
+                  }
+                }}
+              />
+            </View>
+            {biometricStatus ? (
+              <Text testID="biometric-status" style={styles.statusText}>
+                {biometricStatus}
+              </Text>
             ) : null}
-          </View>
-        </>
-      ) : (
-        <></>
-      )}
+            <Text style={styles.sectionTitle}>Auto-lock</Text>
+            <View style={styles.card}>
+              {[
+                { label: '1 min', ms: 60_000, testID: 'auto-lock-1m' },
+                { label: '5 min', ms: 300_000, testID: 'auto-lock-5m' },
+                { label: '15 min', ms: 900_000, testID: 'auto-lock-15m' },
+              ].map((option, index, options) => (
+                <SettingsRow
+                  key={option.testID}
+                  label={option.label}
+                  value={vault.autoLockMs === option.ms ? '✓' : undefined}
+                  testID={option.testID}
+                  accessibilityLabel={`Auto-lock after ${option.label}`}
+                  onPress={() => vault.setAutoLockMs(option.ms)}
+                  showDivider={index < options.length - 1}
+                />
+              ))}
+            </View>
+          </>
+        ) : null}
+      </ScrollView>
+
       <View
         style={
           isLoggedIn
@@ -357,3 +290,157 @@ export default function ProfileScreen({ route }: any) {
     </View>
   );
 }
+
+type SettingsRowProps = {
+  label: string;
+  value?: string | undefined;
+  /** When set, the row trailing control is a Switch driven by this
+   * value and `onToggle`, like the React Native Switch example: the
+   * Switch itself is the interactive control for the row. */
+  toggleValue?: boolean | undefined;
+  onToggle?: (value: boolean) => void;
+  onPress?: () => void;
+  testID?: string;
+  accessibilityLabel?: string;
+  disabled?: boolean;
+  showDivider?: boolean;
+};
+
+/** One row in a grouped settings card: label left, value/chevron or Switch right. */
+function SettingsRow({
+  label,
+  value,
+  toggleValue,
+  onToggle,
+  onPress,
+  testID,
+  accessibilityLabel,
+  disabled,
+  showDivider,
+}: SettingsRowProps) {
+  const rowStyle = [styles.row, showDivider ? styles.rowDivider : undefined];
+  if (toggleValue !== undefined) {
+    return (
+      <View style={rowStyle}>
+        <Text style={styles.rowLabel}>{label}</Text>
+        <View style={styles.rowTrailing}>
+          <Switch
+            testID={testID}
+            accessibilityLabel={accessibilityLabel}
+            value={toggleValue}
+            onValueChange={onToggle}
+            trackColor={{ false: '#767577', true: '#81b0ff' }}
+            thumbColor={toggleValue ? '#f5dd4b' : '#f4f3f4'}
+            ios_backgroundColor="#3e3e3e"
+          />
+        </View>
+      </View>
+    );
+  }
+  const content = (
+    <>
+      <Text style={styles.rowLabel}>{label}</Text>
+      <View style={styles.rowTrailing}>
+        {value !== undefined ? <Text style={styles.rowValue}>{value}</Text> : null}
+        {onPress ? <Text style={styles.chevron}>›</Text> : null}
+      </View>
+    </>
+  );
+  if (onPress) {
+    return (
+      <Pressable
+        testID={testID}
+        accessibilityLabel={accessibilityLabel}
+        disabled={disabled}
+        onPress={onPress}
+        style={rowStyle}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+  return (
+    <View testID={testID} accessibilityLabel={accessibilityLabel} style={rowStyle}>
+      {content}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: '#fff',
+    paddingHorizontal: 16,
+  },
+  scroll: {
+    flex: 1,
+    alignSelf: 'stretch',
+  },
+  scrollContent: {
+    paddingBottom: 16,
+    paddingLeft: 16,
+    paddingRight: 16,
+  },
+  title: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: '#000',
+    textAlign: 'center',
+    marginVertical: 8,
+  },
+  sectionTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: '#000',
+    marginTop: 24,
+    marginBottom: 8,
+  },
+  card: {
+    backgroundColor: '#f2f2f7',
+    borderRadius: 14,
+    overflow: 'hidden',
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 52,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+  },
+  rowDivider: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#d1d1d6',
+  },
+  rowLabel: {
+    fontSize: 17,
+    color: '#000',
+  },
+  rowTrailing: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  rowValue: {
+    fontSize: 17,
+    fontWeight: '600',
+    color: '#e67e22',
+  },
+  chevron: {
+    fontSize: 20,
+    fontWeight: '600',
+    color: '#e67e22',
+    marginLeft: 6,
+  },
+  statusText: {
+    marginTop: 8,
+    fontSize: 14,
+    textAlign: 'center',
+    color: '#6c6c70',
+  },
+  debugText: {
+    fontSize: 12,
+    color: '#6c6c70',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+});
