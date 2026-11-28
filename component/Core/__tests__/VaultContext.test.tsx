@@ -4,7 +4,13 @@ import { act, render, waitFor } from '@testing-library/react-native';
 import { AppState } from 'react-native';
 import { VaultProfile } from '../DataModel';
 import { VaultProvider, useVaultContext, VaultContextValue } from '../VaultContext';
-import { VaultProfileStore, unlockWithPassword } from '../Vault';
+import {
+  BiometricAdapter,
+  SecureStoreAdapter,
+  VaultProfileStore,
+  enableBiometrics,
+  unlockWithPassword,
+} from '../Vault';
 
 let captured: VaultContextValue | null = null;
 
@@ -230,5 +236,113 @@ describe('VaultProvider', () => {
     const key = captured?.vaultKey as Uint8Array;
     unmount();
     expect(key).toEqual(new Uint8Array(32));
+  });
+
+  describe('biometrics', () => {
+    function makeSecureStore() {
+      const map = new Map<string, string>();
+      const adapter: SecureStoreAdapter = {
+        getItem: async (key: string) => map.get(key) ?? null,
+        setItem: async (key: string, value: string) => {
+          map.set(key, value);
+        },
+        deleteItem: async (key: string) => {
+          map.delete(key);
+        },
+      };
+      return adapter;
+    }
+
+    function makeBiometric(
+      overrides: Partial<BiometricAdapter> = {}
+    ): BiometricAdapter & { authenticate: jest.Mock } {
+      const adapter: BiometricAdapter = {
+        hasHardware: async () => true,
+        isEnrolled: async () => true,
+        authenticate: jest.fn(async () => true),
+        ...overrides,
+      };
+      return adapter as BiometricAdapter & { authenticate: jest.Mock };
+    }
+
+    it('reports biometric availability after enablement and unlocks with biometrics', async () => {
+      const { store } = makeStore();
+      const secureStore = makeSecureStore();
+      const biometric = makeBiometric();
+      const deps = { ...DEPS, secureStore, biometric };
+      render(
+        <VaultProvider userId="u1" store={store} vaultDeps={deps}>
+          <Probe />
+        </VaultProvider>
+      );
+      await waitFor(() => expect(captured?.biometricAvailable).toBe(false));
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+        await captured!.enableBiometrics();
+      });
+      // Copy the bytes: lock() wipes the provider's key in place,
+      // which would also zero a shared reference.
+      const passwordKey = captured?.vaultKey ? new Uint8Array(captured.vaultKey) : null;
+      expect(passwordKey).toHaveLength(32);
+      await waitFor(() => expect(captured?.biometricAvailable).toBe(true));
+      act(() => {
+        captured!.lock();
+      });
+      expect(captured?.locked).toBe(true);
+      let ok = false;
+      await act(async () => {
+        ok = await captured!.unlockWithBiometrics();
+      });
+      expect(ok).toBe(true);
+      expect(captured?.vaultKey).toEqual(passwordKey);
+    });
+
+    it('keeps the vault locked and reports an error when biometric authentication fails', async () => {
+      const { store } = makeStore();
+      const secureStore = makeSecureStore();
+      const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+      await enableBiometrics(unlocked.vaultKey, 'u1', store, {
+        secureStore,
+        biometric: makeBiometric(),
+      });
+      const failing = makeBiometric({ authenticate: jest.fn(async () => false) });
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={{ ...DEPS, secureStore, biometric: failing }}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await waitFor(() => expect(captured?.biometricAvailable).toBe(true));
+      let ok = true;
+      await act(async () => {
+        ok = await captured!.unlockWithBiometrics();
+      });
+      expect(ok).toBe(false);
+      expect(captured?.locked).toBe(true);
+      expect(captured?.unlockError).toMatch(/biometric/i);
+    });
+
+    it('disables biometric unlock through the provider', async () => {
+      const { store } = makeStore();
+      const secureStore = makeSecureStore();
+      const biometric = makeBiometric();
+      render(
+        <VaultProvider userId="u1" store={store} vaultDeps={{ ...DEPS, secureStore, biometric }}>
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+        await captured!.enableBiometrics();
+      });
+      await waitFor(() => expect(captured?.biometricAvailable).toBe(true));
+      await act(async () => {
+        await captured!.disableBiometrics();
+      });
+      expect(captured?.biometricAvailable).toBe(false);
+    });
   });
 });

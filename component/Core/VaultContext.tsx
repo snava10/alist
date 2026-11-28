@@ -14,7 +14,11 @@ import {
   VaultDeps,
   VaultProfileStore,
   VaultUnlockError,
+  disableBiometrics,
+  enableBiometrics,
+  isBiometricUnlockAvailable,
   lockVaultKey,
+  unlockWithBiometrics,
   unlockWithPassword,
 } from './Vault';
 
@@ -28,10 +32,15 @@ export type VaultContextValue = {
   unlockError: string | null;
   /** True when no vault profile exists yet; the first unlock creates it. */
   needsSetup: boolean | null;
+  /** True when biometric unlock is set up and the device can prompt for it. */
+  biometricAvailable: boolean;
   autoLockMs: number;
   /** Changes the inactivity auto-lock delay. Ignored unless positive. */
   setAutoLockMs: (ms: number) => void;
   unlockWithPassword: (password: string) => Promise<boolean>;
+  unlockWithBiometrics: () => Promise<boolean>;
+  enableBiometrics: () => Promise<void>;
+  disableBiometrics: () => Promise<void>;
   lock: () => void;
   noteActivity: () => void;
 };
@@ -72,6 +81,7 @@ export function VaultProvider({
   const [unlocking, setUnlocking] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
 
   const vaultKeyRef = useRef<Uint8Array | null>(null);
   const lockedRef = useRef(true);
@@ -143,7 +153,8 @@ export function VaultProvider({
     return clearTimer;
   }, [locked, scheduleAutoLock, clearTimer]);
 
-  // Load whether a vault profile exists, for the lock screen.
+  // Load whether a vault profile exists, for the lock screen, and
+  // whether biometric unlock can be offered.
   useEffect(() => {
     let cancelled = false;
     store
@@ -158,10 +169,21 @@ export function VaultProvider({
           setNeedsSetup(null);
         }
       });
+    isBiometricUnlockAvailable(userId, store, vaultDeps)
+      .then((available) => {
+        if (!cancelled) {
+          setBiometricAvailable(available);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBiometricAvailable(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
-  }, [userId, store]);
+  }, [userId, store, vaultDeps]);
 
   const handleUnlockWithPassword = useCallback(
     async (password: string): Promise<boolean> => {
@@ -187,6 +209,48 @@ export function VaultProvider({
     [store, userId, vaultDeps]
   );
 
+  const refreshBiometricAvailable = useCallback(async () => {
+    const available = await isBiometricUnlockAvailable(userId, store, vaultDeps).catch(() => false);
+    setBiometricAvailable(available);
+  }, [store, userId, vaultDeps]);
+
+  const handleUnlockWithBiometrics = useCallback(async (): Promise<boolean> => {
+    setUnlocking(true);
+    setUnlockError(null);
+    try {
+      const result = await unlockWithBiometrics(userId, store, vaultDeps);
+      vaultKeyRef.current = result.vaultKey;
+      setVaultKey(result.vaultKey);
+      setLocked(false);
+      lockedRef.current = false;
+      setNeedsSetup(false);
+      return true;
+    } catch (error) {
+      setUnlockError(
+        error instanceof VaultUnlockError
+          ? error.message
+          : 'Biometric unlock failed. Enter your master password.'
+      );
+      return false;
+    } finally {
+      setUnlocking(false);
+    }
+  }, [store, userId, vaultDeps]);
+
+  const handleEnableBiometrics = useCallback(async () => {
+    const key = vaultKeyRef.current;
+    if (!key) {
+      throw new VaultUnlockError('The vault must be unlocked to enable biometrics.');
+    }
+    await enableBiometrics(key, userId, store, vaultDeps);
+    await refreshBiometricAvailable();
+  }, [refreshBiometricAvailable, store, userId, vaultDeps]);
+
+  const handleDisableBiometrics = useCallback(async () => {
+    await disableBiometrics(userId, store, vaultDeps);
+    setBiometricAvailable(false);
+  }, [store, userId, vaultDeps]);
+
   const value = useMemo<VaultContextValue>(
     () => ({
       userId,
@@ -195,9 +259,13 @@ export function VaultProvider({
       unlocking,
       unlockError,
       needsSetup,
+      biometricAvailable,
       autoLockMs: currentAutoLockMs,
       setAutoLockMs,
       unlockWithPassword: handleUnlockWithPassword,
+      unlockWithBiometrics: handleUnlockWithBiometrics,
+      enableBiometrics: handleEnableBiometrics,
+      disableBiometrics: handleDisableBiometrics,
       lock,
       noteActivity,
     }),
@@ -208,9 +276,13 @@ export function VaultProvider({
       unlocking,
       unlockError,
       needsSetup,
+      biometricAvailable,
       currentAutoLockMs,
       setAutoLockMs,
       handleUnlockWithPassword,
+      handleUnlockWithBiometrics,
+      handleEnableBiometrics,
+      handleDisableBiometrics,
       lock,
       noteActivity,
     ]

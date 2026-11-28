@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmationModal from './ConfirmationModal';
 import { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { deleteItems } from './Core/Storage';
+import { useVaultContextOptional } from './Core/VaultContext';
 import { exportItemsToCsv } from './Core/CsvExport';
 import analytics from '@react-native-firebase/analytics';
 import { NavigationProp, useNavigation } from '@react-navigation/native';
@@ -26,8 +27,10 @@ export default function ProfileScreen({ route }: any) {
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportStatus, setExportStatus] = useState('');
   const [isExporting, setIsExporting] = useState(false);
+  const [biometricStatus, setBiometricStatus] = useState('');
 
   const navigation = useNavigation<NavigationType>();
+  const vault = useVaultContextOptional();
 
   Object.values(BackupCadence).map((i) => {
     if (i === BackupCadence.INSTANT) {
@@ -131,6 +134,69 @@ export default function ProfileScreen({ route }: any) {
                 {exportStatus}
               </Text>
             ) : null}
+            {vault && vault.locked === false ? (
+              <View style={{ marginTop: 16, alignItems: 'center' }}>
+                <Pressable
+                  testID="biometric-toggle-button"
+                  accessibilityLabel={
+                    vault.biometricAvailable
+                      ? 'Disable biometric unlock'
+                      : 'Enable biometric unlock'
+                  }
+                  style={[globalStyles.button, globalStyles.button.primary.main]}
+                  onPress={async () => {
+                    try {
+                      if (vault.biometricAvailable) {
+                        await vault.disableBiometrics();
+                        setBiometricStatus('Biometric unlock disabled.');
+                      } else {
+                        await vault.enableBiometrics();
+                        setBiometricStatus('Biometric unlock enabled.');
+                      }
+                    } catch {
+                      setBiometricStatus(
+                        'Could not change biometric unlock. Try your master password on the lock screen.'
+                      );
+                    }
+                  }}
+                >
+                  <Text style={globalStyles.button.text.default}>
+                    {vault.biometricAvailable
+                      ? 'Disable biometric unlock'
+                      : 'Enable biometric unlock'}
+                  </Text>
+                </Pressable>
+                {biometricStatus ? (
+                  <Text testID="biometric-status" style={{ marginTop: 8, fontSize: 14 }}>
+                    {biometricStatus}
+                  </Text>
+                ) : null}
+                <Text style={{ marginTop: 16, fontSize: 14 }}>Auto-lock after</Text>
+                <View style={{ flexDirection: 'row', marginTop: 8 }}>
+                  {[
+                    { label: '1 min', ms: 60_000, testID: 'auto-lock-1m' },
+                    { label: '5 min', ms: 300_000, testID: 'auto-lock-5m' },
+                    { label: '15 min', ms: 900_000, testID: 'auto-lock-15m' },
+                  ].map((option) => (
+                    <Pressable
+                      key={option.testID}
+                      testID={option.testID}
+                      accessibilityLabel={`Auto-lock after ${option.label}`}
+                      style={[
+                        globalStyles.button,
+                        vault.autoLockMs === option.ms
+                          ? globalStyles.button.primary.main
+                          : globalStyles.button.primary.light,
+                        { marginHorizontal: 4 },
+                      ]}
+                      onPress={() => vault.setAutoLockMs(option.ms)}
+                    >
+                      <Text style={globalStyles.button.text.default}>{option.label}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
           </View>
         </>
       ) : (
@@ -156,6 +222,7 @@ export default function ProfileScreen({ route }: any) {
             setUser(auth().currentUser);
           }}
           logOutFn={() => {
+            vault?.lock();
             setIsLoggedIn(false);
             auth().signOut();
             setUser(null);
@@ -177,6 +244,13 @@ export default function ProfileScreen({ route }: any) {
           message={modalMessage}
           visible={showDeleteModal}
           acceptCallbackFn={() => {
+            if (vault?.disableBiometrics) {
+              vault.disableBiometrics().catch(() => {
+                // Biometric cleanup is best-effort; account deletion
+                // continues below and the profile is removed with it.
+              });
+            }
+            vault?.lock();
             auth()
               .currentUser?.getIdToken(true)
               .then(() => {

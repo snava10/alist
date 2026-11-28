@@ -22,6 +22,12 @@
     ],
     ["expo-apple-authentication"],
     [
+      "expo-local-authentication",
+      {
+        "faceIDPermission": "Allow $(PRODUCT_NAME) to unlock your vault with Face ID."
+      }
+    ],
+    [
       "expo-build-properties",
       {
         "ios": {

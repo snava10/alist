@@ -23,6 +23,13 @@ export default function LockScreen() {
     }
   };
 
+  const handleBiometricUnlock = async () => {
+    const ok = await vault.unlockWithBiometrics();
+    if (ok) {
+      setPassword('');
+    }
+  };
+
   return (
     <View testID="lock-screen" style={styles.container}>
       <Text style={styles.title}>{title}</Text>
@@ -64,6 +71,17 @@ export default function LockScreen() {
           {vault.unlocking ? 'Unlocking…' : 'Unlock'}
         </Text>
       </Pressable>
+      {vault.biometricAvailable ? (
+        <Pressable
+          testID="biometric-unlock-button"
+          accessibilityLabel="Unlock with biometrics"
+          disabled={vault.unlocking}
+          style={[globalStyles.button, globalStyles.button.primary.light, styles.unlockButton]}
+          onPress={handleBiometricUnlock}
+        >
+          <Text style={globalStyles.button.text.default}>Unlock with biometrics</Text>
+        </Pressable>
+      ) : null}
       <Text style={styles.warning}>
         If you forget your master password, your vault cannot be recovered. There is no password
         reset.

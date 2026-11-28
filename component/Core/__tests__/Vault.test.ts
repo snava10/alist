@@ -1,9 +1,16 @@
 import { VaultProfile } from '../DataModel';
 import {
+  BIOMETRIC_WRAPPING_KEY_ALIAS,
   VAULT_KEY_WRAP_AAD,
+  BiometricAdapter,
+  SecureStoreAdapter,
   VaultProfileStore,
   VaultUnlockError,
+  disableBiometrics,
+  enableBiometrics,
+  isBiometricUnlockAvailable,
   lockVaultKey,
+  unlockWithBiometrics,
   unlockWithPassword,
 } from '../Vault';
 import {
@@ -192,5 +199,214 @@ describe('unlockWithPassword', () => {
     const second = await unlockWithPassword('pässwörd 🔑', 'u1', store, DEPS);
     expect(second.vaultKey).toEqual(first.vaultKey);
     await expect(unlockWithPassword('password', 'u1', store, DEPS)).rejects.toThrow(/incorrect/);
+  });
+});
+
+describe('biometric unlock', () => {
+  function makeSecureStore() {
+    const map = new Map<string, string>();
+    const adapter: SecureStoreAdapter = {
+      getItem: async (key: string) => map.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        map.set(key, value);
+      },
+      deleteItem: async (key: string) => {
+        map.delete(key);
+      },
+    };
+    return { adapter, map };
+  }
+
+  function makeBiometric(
+    overrides: Partial<BiometricAdapter> = {}
+  ): BiometricAdapter & { authenticate: jest.Mock } {
+    const adapter: BiometricAdapter = {
+      hasHardware: async () => true,
+      isEnrolled: async () => true,
+      authenticate: jest.fn(async () => true),
+      ...overrides,
+    };
+    return adapter as BiometricAdapter & { authenticate: jest.Mock };
+  }
+
+  async function enableForUser(
+    store: VaultProfileStore,
+    secureStore: SecureStoreAdapter,
+    biometric: BiometricAdapter
+  ) {
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableBiometrics(unlocked.vaultKey, 'u1', store, { secureStore, biometric });
+    return unlocked;
+  }
+
+  it('unlocks with biometrics after enablement and returns the same Vault Key', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const biometric = makeBiometric();
+    const unlocked = await enableForUser(store, adapter, biometric);
+    const profile = profiles.get('u1');
+    expect(profile?.biometricEnabled).toBe(true);
+    expect(profile?.biometricWrappedKey).toBeDefined();
+    expect(profile?.biometricWrapNonce).toBeDefined();
+    // SecureStore holds only the wrapping key, never the Vault Key itself.
+    const storedWrappingKey = map.get(BIOMETRIC_WRAPPING_KEY_ALIAS);
+    expect(storedWrappingKey).toBeDefined();
+    expect(base64ToBytes(storedWrappingKey as string)).toHaveLength(VAULT_KEY_LENGTH);
+    expect(base64ToBytes(storedWrappingKey as string)).not.toEqual(unlocked.vaultKey);
+
+    const result = await unlockWithBiometrics('u1', store, {
+      secureStore: adapter,
+      biometric,
+    });
+    expect(result.vaultKey).toEqual(unlocked.vaultKey);
+    expect(result.isNewProfile).toBe(false);
+    expect(biometric.authenticate).toHaveBeenCalledWith('Unlock your vault');
+  });
+
+  it('rejects biometric unlock when it was never enabled', async () => {
+    const { store } = makeStore();
+    await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const { adapter } = makeSecureStore();
+    await expect(
+      unlockWithBiometrics('u1', store, { secureStore: adapter, biometric: makeBiometric() })
+    ).rejects.toThrow(/not set up/);
+  });
+
+  it('rejects biometric unlock when authentication fails and keeps the password path', async () => {
+    const { store } = makeStore();
+    const { adapter } = makeSecureStore();
+    const failing = makeBiometric({ authenticate: jest.fn(async () => false) });
+    await enableForUser(store, adapter, makeBiometric());
+    await expect(
+      unlockWithBiometrics('u1', store, { secureStore: adapter, biometric: failing })
+    ).rejects.toThrow(/did not succeed/);
+    const retry = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    expect(retry.vaultKey).toHaveLength(VAULT_KEY_LENGTH);
+  });
+
+  it('rejects biometric unlock without hardware or enrolment', async () => {
+    const { store } = makeStore();
+    const { adapter } = makeSecureStore();
+    await enableForUser(store, adapter, makeBiometric());
+    await expect(
+      unlockWithBiometrics('u1', store, {
+        secureStore: adapter,
+        biometric: makeBiometric({ hasHardware: async () => false }),
+      })
+    ).rejects.toThrow(/not available/);
+    await expect(
+      unlockWithBiometrics('u1', store, {
+        secureStore: adapter,
+        biometric: makeBiometric({ isEnrolled: async () => false }),
+      })
+    ).rejects.toThrow(/not available/);
+  });
+
+  it('rejects biometric unlock when the wrapping key is missing from SecureStore', async () => {
+    const { store } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    await enableForUser(store, adapter, makeBiometric());
+    map.delete(BIOMETRIC_WRAPPING_KEY_ALIAS);
+    await expect(
+      unlockWithBiometrics('u1', store, { secureStore: adapter, biometric: makeBiometric() })
+    ).rejects.toThrow(/not set up/);
+  });
+
+  it('rejects biometric unlock when the wrapped copy is tampered with', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    await enableForUser(store, adapter, makeBiometric());
+    const profile = profiles.get('u1') as VaultProfile;
+    const ciphertext = profile.biometricWrappedKey ?? '';
+    const tampered = (ciphertext[0] === 'A' ? 'B' : 'A') + ciphertext.slice(1);
+    profiles.set('u1', { ...profile, biometricWrappedKey: tampered });
+    await expect(
+      unlockWithBiometrics('u1', store, { secureStore: adapter, biometric: makeBiometric() })
+    ).rejects.toThrow(/could not verify/);
+  });
+
+  it('rejects enabling biometrics without a profile or with a short key', async () => {
+    const { store } = makeStore();
+    const { adapter } = makeSecureStore();
+    const key = randomBytes(VAULT_KEY_LENGTH);
+    await expect(enableBiometrics(key, 'u1', store, { secureStore: adapter })).rejects.toThrow(
+      /master password first/
+    );
+    await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await expect(
+      enableBiometrics(randomBytes(16), 'u1', store, { secureStore: adapter })
+    ).rejects.toThrow(/must be unlocked/);
+  });
+
+  it('removes the SecureStore entry again when saving the profile fails', async () => {
+    const { store, profiles } = makeStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const { adapter, map } = makeSecureStore();
+    const failingStore: VaultProfileStore = {
+      getVaultProfile: store.getVaultProfile,
+      saveVaultProfile: async (profile: VaultProfile) => {
+        if (profile.biometricEnabled) {
+          throw new Error('store unavailable');
+        }
+        await store.saveVaultProfile(profile);
+      },
+    };
+    await expect(
+      enableBiometrics(unlocked.vaultKey, 'u1', failingStore, { secureStore: adapter })
+    ).rejects.toThrow('store unavailable');
+    expect(map.has(BIOMETRIC_WRAPPING_KEY_ALIAS)).toBe(false);
+    expect(profiles.get('u1')?.biometricEnabled).toBe(false);
+  });
+
+  it('disables biometric unlock and preserves the master-password path', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const biometric = makeBiometric();
+    const unlocked = await enableForUser(store, adapter, biometric);
+    await disableBiometrics('u1', store, { secureStore: adapter });
+    expect(map.has(BIOMETRIC_WRAPPING_KEY_ALIAS)).toBe(false);
+    const profile = profiles.get('u1');
+    expect(profile?.biometricEnabled).toBe(false);
+    expect(profile?.biometricWrappedKey).toBeUndefined();
+    expect(profile?.wrappedVaultKey).toBeDefined();
+    await expect(
+      unlockWithBiometrics('u1', store, { secureStore: adapter, biometric })
+    ).rejects.toThrow(/not set up/);
+    const retry = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    expect(retry.vaultKey).toEqual(unlocked.vaultKey);
+  });
+
+  it('reports availability only when enabled, stored, and the device can prompt', async () => {
+    const { store } = makeStore();
+    const { adapter } = makeSecureStore();
+    const biometric = makeBiometric();
+    expect(await isBiometricUnlockAvailable('u1', store, { secureStore: adapter, biometric })).toBe(
+      false
+    );
+    await enableForUser(store, adapter, biometric);
+    expect(await isBiometricUnlockAvailable('u1', store, { secureStore: adapter, biometric })).toBe(
+      true
+    );
+    expect(
+      await isBiometricUnlockAvailable('u1', store, {
+        secureStore: adapter,
+        biometric: makeBiometric({ hasHardware: async () => false }),
+      })
+    ).toBe(false);
+  });
+
+  it('never throws from the availability check, even when adapters throw', async () => {
+    const { store } = makeStore();
+    await expect(
+      isBiometricUnlockAvailable('u1', store, {
+        biometric: {
+          hasHardware: async () => {
+            throw new Error('boom');
+          },
+          isEnrolled: async () => true,
+          authenticate: async () => true,
+        },
+      })
+    ).resolves.toBe(false);
   });
 });

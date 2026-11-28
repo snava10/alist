@@ -44,6 +44,23 @@ jest.mock('../Core/Storage', () => ({
   deleteItems: jest.fn().mockResolvedValue(3),
 }));
 
+const mockEnableBiometrics = jest.fn().mockResolvedValue(undefined);
+const mockDisableBiometrics = jest.fn().mockResolvedValue(undefined);
+const mockSetAutoLockMs = jest.fn();
+const mockVaultLock = jest.fn();
+
+jest.mock('../Core/VaultContext', () => ({
+  useVaultContextOptional: () => ({
+    lock: mockVaultLock,
+    locked: false,
+    biometricAvailable: false,
+    autoLockMs: 300_000,
+    enableBiometrics: mockEnableBiometrics,
+    disableBiometrics: mockDisableBiometrics,
+    setAutoLockMs: mockSetAutoLockMs,
+  }),
+}));
+
 jest.mock('../Core/CsvExport', () => ({
   exportItemsToCsv: jest.fn(),
 }));
@@ -116,6 +133,27 @@ describe('ProfileScreen - Rendering Tests', () => {
       expect(screen.getByText('Log Out')).toBeTruthy();
       expect(screen.getByText('Delete Account')).toBeTruthy();
     });
+  });
+
+  it('enables biometric unlock from the profile vault controls', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('biometric-toggle-button')).toBeTruthy();
+    });
+    fireEvent.press(screen.getByTestId('biometric-toggle-button'));
+    await waitFor(() => expect(mockEnableBiometrics).toHaveBeenCalled());
+    expect(screen.getByTestId('biometric-status')).toHaveTextContent('Biometric unlock enabled.');
+  });
+
+  it('changes the auto-lock delay when an auto-lock option is pressed', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auto-lock-1m')).toBeTruthy();
+    });
+    fireEvent.press(screen.getByTestId('auto-lock-1m'));
+    expect(mockSetAutoLockMs).toHaveBeenCalledWith(60_000);
   });
 
   it('falls back to providerData displayName when user.displayName is null', async () => {
