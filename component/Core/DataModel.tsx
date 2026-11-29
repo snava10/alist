@@ -94,6 +94,29 @@ export type VaultProfile = {
   biometricWrappedKey?: string | undefined;
   /** Base64 nonce for the biometric-wrapped vault key, when enabled. */
   biometricWrapNonce?: string | undefined;
+  /**
+   * Base64 wrapped vault key for remembered unlock, present only
+   * while auto-lock is off. This is the deliberate trade-off behind
+   * the auto-lock switch: while this copy and its SecureStore
+   * wrapping key exist on this device, the vault reopens after the
+   * app is closed with no master password and no biometric prompt.
+   * Anyone who can open the app on this device can then read the
+   * vault. Turning auto-lock on, or locking explicitly (including
+   * sign-out), removes both halves. Never add this copy without
+   * that revocation.
+   */
+  rememberedWrappedKey?: string | undefined;
+  /** Base64 nonce for the remembered-wrapped vault key, when present. */
+  rememberedWrapNonce?: string | undefined;
+  /**
+   * Epoch milliseconds after which the remembered copy must no
+   * longer restore the vault silently. Set 30 days ahead whenever
+   * the copy is stored on a master-password unlock; a copy without
+   * this field (written before expiry existed) is treated as
+   * expired. Biometric unlocks never move it: the 30 days run from
+   * the last master-password entry.
+   */
+  rememberedExpiresAt?: number | undefined;
 };
 
 /**

@@ -260,6 +260,42 @@ describe('Firestore rules', () => {
       );
     });
 
+    it('allows a remembered wrapped key pair and denies one without its nonce', async () => {
+      const alice = testEnv.authenticatedContext('alice');
+      await assertSucceeds(
+        setDoc(
+          doc(alice.firestore(), 'VaultProfiles', 'alice'),
+          validVaultProfile({ rememberedWrappedKey: BASE64, rememberedWrapNonce: NONCE })
+        )
+      );
+      await assertFails(
+        setDoc(
+          doc(alice.firestore(), 'VaultProfiles', 'alice'),
+          validVaultProfile({ rememberedWrappedKey: BASE64 })
+        )
+      );
+    });
+
+    it('allows a remembered expiry and denies a non-integer one', async () => {
+      const alice = testEnv.authenticatedContext('alice');
+      await assertSucceeds(
+        setDoc(
+          doc(alice.firestore(), 'VaultProfiles', 'alice'),
+          validVaultProfile({
+            rememberedWrappedKey: BASE64,
+            rememberedWrapNonce: NONCE,
+            rememberedExpiresAt: 1799999999999,
+          })
+        )
+      );
+      await assertFails(
+        setDoc(
+          doc(alice.firestore(), 'VaultProfiles', 'alice'),
+          validVaultProfile({ rememberedExpiresAt: 'soon' })
+        )
+      );
+    });
+
     it('allows the owner to read and denies a stranger', async () => {
       await seed('VaultProfiles', 'alice', validVaultProfile());
       const alice = testEnv.authenticatedContext('alice');

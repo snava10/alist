@@ -312,6 +312,48 @@ describe('Firestore Contracts', () => {
       ).not.toThrow();
     });
 
+    it('accepts a profile with a remembered wrapped key pair', () => {
+      expect(() =>
+        validateVaultProfile({
+          ...validProfile,
+          rememberedWrappedKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          rememberedWrapNonce: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        })
+      ).not.toThrow();
+    });
+
+    it('accepts a remembered expiry, and rejects a non-integer or negative one', () => {
+      expect(() =>
+        validateVaultProfile({
+          ...validProfile,
+          rememberedWrappedKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          rememberedWrapNonce: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+          rememberedExpiresAt: 1799999999999,
+        })
+      ).not.toThrow();
+      expect(() => validateVaultProfile({ ...validProfile, rememberedExpiresAt: -1 })).toThrow(
+        ZodError
+      );
+      expect(() => validateVaultProfile({ ...validProfile, rememberedExpiresAt: 1.5 })).toThrow(
+        ZodError
+      );
+    });
+
+    it('rejects a remembered wrapped key without its nonce, and vice versa', () => {
+      expect(() =>
+        validateVaultProfile({
+          ...validProfile,
+          rememberedWrappedKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        })
+      ).toThrow(ZodError);
+      expect(() =>
+        validateVaultProfile({
+          ...validProfile,
+          rememberedWrapNonce: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        })
+      ).toThrow(ZodError);
+    });
+
     it('rejects a missing verifier', () => {
       const { verifier: _verifier, ...noVerifier } = validProfile;
       expect(() => validateVaultProfile(noVerifier)).toThrow(ZodError);

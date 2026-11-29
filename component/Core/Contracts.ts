@@ -100,6 +100,13 @@ export const VaultProfileContract = z
     biometricEnabled: z.boolean(),
     biometricWrappedKey: base64Field('biometricWrappedKey').optional(),
     biometricWrapNonce: base64Field('biometricWrapNonce').optional(),
+    rememberedWrappedKey: base64Field('rememberedWrappedKey').optional(),
+    rememberedWrapNonce: base64Field('rememberedWrapNonce').optional(),
+    // Optional on purpose: a remembered copy written before expiry
+    // existed has no field, and rejecting it here would make the
+    // whole profile unreadable. The unlock path treats a missing
+    // expiry as expired.
+    rememberedExpiresAt: z.number().int().nonnegative().optional(),
   })
   .strict()
   .superRefine((profile, ctx) => {
@@ -120,6 +127,15 @@ export const VaultProfileContract = z
         code: z.ZodIssueCode.custom,
         path: ['biometricWrappedKey'],
         message: 'biometric unlock requires both biometricWrappedKey and biometricWrapNonce',
+      });
+    }
+    const hasRememberedKey = profile.rememberedWrappedKey !== undefined;
+    const hasRememberedNonce = profile.rememberedWrapNonce !== undefined;
+    if (hasRememberedKey !== hasRememberedNonce) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rememberedWrapNonce'],
+        message: 'rememberedWrappedKey and rememberedWrapNonce must be present together',
       });
     }
   });

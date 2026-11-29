@@ -40,6 +40,11 @@ service cloud.firestore {
       return !data.keys().hasAny([key]) || isNonEmptyString(data.get(key, null));
     }
 
+    function optionalNonNegativeInt(data, key) {
+      return !data.keys().hasAny([key])
+        || (data.get(key, null) is int && data.get(key, null) >= 0);
+    }
+
     function isValidKdf(kdf) {
       return kdf is map
         && kdf.keys().hasOnly(['kdf', 'salt', 'iterations', 'dkLen', 'version'])
@@ -55,6 +60,7 @@ service cloud.firestore {
           'userId', 'schemaVersion', 'kdf', 'verifier',
           'wrappedVaultKey', 'wrappedVaultKeyNonce',
           'biometricEnabled', 'biometricWrappedKey', 'biometricWrapNonce',
+          'rememberedWrappedKey', 'rememberedWrapNonce', 'rememberedExpiresAt',
         ])
         && isNonEmptyString(data.userId)
         && data.schemaVersion == 1
@@ -65,7 +71,11 @@ service cloud.firestore {
         && optionalNonEmptyString(data, 'wrappedVaultKeyNonce')
         && optionalNonEmptyString(data, 'biometricWrappedKey')
         && optionalNonEmptyString(data, 'biometricWrapNonce')
+        && optionalNonEmptyString(data, 'rememberedWrappedKey')
+        && optionalNonEmptyString(data, 'rememberedWrapNonce')
+        && optionalNonNegativeInt(data, 'rememberedExpiresAt')
         && data.keys().hasAny(['wrappedVaultKey']) == data.keys().hasAny(['wrappedVaultKeyNonce'])
+        && data.keys().hasAny(['rememberedWrappedKey']) == data.keys().hasAny(['rememberedWrapNonce'])
         && (!data.biometricEnabled
           || data.keys().hasAll(['biometricWrappedKey', 'biometricWrapNonce']));
     }

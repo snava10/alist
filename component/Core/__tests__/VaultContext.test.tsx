@@ -5,12 +5,16 @@ import { AppState } from 'react-native';
 import { VaultProfile } from '../DataModel';
 import { VaultProvider, useVaultContext, VaultContextValue } from '../VaultContext';
 import {
+  BIOMETRIC_WRAPPING_KEY_ALIAS,
   BiometricAdapter,
+  REMEMBERED_WRAPPING_KEY_ALIAS,
   SecureStoreAdapter,
   VaultProfileStore,
   enableBiometrics,
+  enableRememberedUnlock,
   unlockWithPassword,
 } from '../Vault';
+import { AutoLockPreferenceStore } from '../VaultContext';
 
 let captured: VaultContextValue | null = null;
 
@@ -139,6 +143,26 @@ describe('VaultProvider', () => {
     expect(captured?.autoLockEnabled).toBe(false);
     await sleep(200);
     expect(captured?.locked).toBe(false);
+  });
+
+  it('does not wipe the in-memory key when the auto-lock switch is flipped while unlocked', async () => {
+    const { store } = makeStore();
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockEnabled>
+        <Probe />
+      </VaultProvider>
+    );
+    await act(async () => {
+      await captured!.unlockWithPassword(TEST_PASSWORD);
+    });
+    const key = captured?.vaultKey ? new Uint8Array(captured.vaultKey) : null;
+    expect(key?.some((b) => b !== 0)).toBe(true);
+    act(() => {
+      captured!.setAutoLockEnabled(false);
+    });
+    expect(captured?.locked).toBe(false);
+    expect(captured?.vaultKey).toEqual(key);
+    expect(captured?.vaultKey?.some((b) => b !== 0)).toBe(true);
   });
 
   it('ignores non-positive auto-lock delays even when auto-lock is on', async () => {
@@ -336,6 +360,530 @@ describe('VaultProvider', () => {
     const key = captured?.vaultKey as Uint8Array;
     unmount();
     expect(key).toEqual(new Uint8Array(32));
+  });
+
+  describe('remembered unlock', () => {
+    function makeSecureStore() {
+      const map = new Map<string, string>();
+      const adapter: SecureStoreAdapter = {
+        getItem: async (key: string) => map.get(key) ?? null,
+        setItem: async (key: string, value: string) => {
+          map.set(key, value);
+        },
+        deleteItem: async (key: string) => {
+          map.delete(key);
+        },
+      };
+      return { adapter, map };
+    }
+
+    function makeAutoLockStore(initial: boolean | null = null) {
+      let value = initial;
+      const store: AutoLockPreferenceStore = {
+        getAutoLockEnabled: async () => value,
+        saveAutoLockEnabled: async (_userId: string, enabled: boolean) => {
+          value = enabled;
+        },
+      };
+      return {
+        store,
+        get value() {
+          return value;
+        },
+        set value(next: boolean | null) {
+          value = next;
+        },
+      };
+    }
+
+    const noopMigration = jest.fn(async () => ({
+      legacyTotal: 0,
+      migrated: 0,
+      quarantined: 0,
+      pending: 0,
+      quarantinedItems: [],
+    }));
+
+    it('restores the vault on a fresh provider without a password after the first is unmounted', async () => {
+      const { store, profiles } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore();
+      const deps = { ...DEPS, secureStore: secureStore.adapter };
+      const first = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      expect(captured?.locked).toBe(false);
+      const key = captured?.vaultKey ? new Uint8Array(captured.vaultKey) : null;
+      expect(key).toHaveLength(32);
+      // The profile now carries a remembered wrapped copy: closing
+      // the app (unmounting the provider) must not ask again.
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBeDefined();
+      first.unmount();
+
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await waitFor(() => expect(captured?.locked).toBe(false), { timeout: 2000 });
+      expect(captured?.vaultKey).toEqual(key);
+    });
+
+    it('does not restore when the persisted auto-lock preference is on, even with a copy stored', async () => {
+      const { store } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore(true);
+      const deps = { ...DEPS, secureStore: secureStore.adapter };
+      // Store a remembered copy directly, as a previous unlock with
+      // auto-lock off would have done.
+      const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+      await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, {
+        secureStore: secureStore.adapter,
+      });
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await waitFor(() => expect(captured?.autoLockEnabled).toBe(true));
+      await sleep(100);
+      expect(captured?.locked).toBe(true);
+      expect(captured?.vaultKey).toBeNull();
+    });
+
+    it('turning auto-lock on locks and revokes the remembered copy', async () => {
+      const { store, profiles } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore();
+      const deps = { ...DEPS, secureStore: secureStore.adapter };
+      const first = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBeDefined();
+      await act(async () => {
+        captured!.setAutoLockEnabled(true);
+      });
+      // Turning auto-lock on arms the timer; it does not lock
+      // immediately, but the remembered copy is revoked at once.
+      expect(captured?.locked).toBe(false);
+      expect(autoLockStore.value).toBe(true);
+      await waitFor(() => expect(profiles.get('u1')?.rememberedWrappedKey).toBeUndefined());
+      expect(secureStore.map.size).toBe(0);
+      first.unmount();
+
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await sleep(100);
+      expect(captured?.locked).toBe(true);
+    });
+
+    it('turning auto-lock off while unlocked creates the remembered copy', async () => {
+      const { store, profiles } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore(true);
+      const deps = { ...DEPS, secureStore: secureStore.adapter };
+      const first = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockEnabled
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBeUndefined();
+      await act(async () => {
+        captured!.setAutoLockEnabled(false);
+      });
+      expect(captured?.locked).toBe(false);
+      await waitFor(() => expect(profiles.get('u1')?.rememberedWrappedKey).toBeDefined());
+      expect(autoLockStore.value).toBe(false);
+      const key = captured?.vaultKey ? new Uint8Array(captured.vaultKey) : null;
+      first.unmount();
+
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await waitFor(() => expect(captured?.locked).toBe(false), { timeout: 2000 });
+      expect(captured?.vaultKey).toEqual(key);
+    });
+
+    it('locking revokes the remembered copy, so signing back in asks for the password', async () => {
+      const { store, profiles } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore();
+      const deps = { ...DEPS, secureStore: secureStore.adapter };
+      const first = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBeDefined();
+      act(() => {
+        captured!.lock();
+      });
+      expect(captured?.locked).toBe(true);
+      await waitFor(() => expect(profiles.get('u1')?.rememberedWrappedKey).toBeUndefined());
+      expect(secureStore.map.size).toBe(0);
+      first.unmount();
+
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await sleep(100);
+      expect(captured?.locked).toBe(true);
+    });
+
+    it('does not restore an expired copy, keeps the expired marker, and renews it on a password unlock', async () => {
+      const { store, profiles } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore();
+      const deps = { ...DEPS, secureStore: secureStore.adapter };
+      const first = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      expect(profiles.get('u1')?.rememberedExpiresAt).toBeGreaterThan(Date.now());
+      // Simulate 30 days passing: the stored copy is past its expiry.
+      const profile = profiles.get('u1') as VaultProfile;
+      profiles.set('u1', { ...profile, rememberedExpiresAt: 1 });
+      first.unmount();
+
+      const second = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await sleep(100);
+      expect(captured?.locked).toBe(true);
+      expect(captured?.vaultKey).toBeNull();
+      // The wrapping key is removed, but the expired copy stays
+      // in the profile as the marker that a password is required:
+      // deleting it would let biometrics work again on the next
+      // launch without the password ever being typed.
+      await waitFor(() => expect(secureStore.map.size).toBe(0));
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBeDefined();
+      expect(profiles.get('u1')?.rememberedExpiresAt).toBe(1);
+
+      // Typing the master password renews the remembered copy.
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      const keyBefore = captured?.vaultKey ? new Uint8Array(captured.vaultKey) : null;
+      expect(captured?.locked).toBe(false);
+      expect(profiles.get('u1')?.rememberedExpiresAt as number).toBeGreaterThan(Date.now());
+      second.unmount();
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await waitFor(() => expect(captured?.locked).toBe(false), { timeout: 2000 });
+      expect(captured?.vaultKey).toEqual(keyBefore);
+    });
+
+    it('does not renew the remembered expiry on a biometric unlock', async () => {
+      const { store, profiles } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore();
+      const biometric: BiometricAdapter = {
+        hasHardware: async () => true,
+        isEnrolled: async () => true,
+        authenticate: jest.fn(async () => true),
+      };
+      const deps = { ...DEPS, secureStore: secureStore.adapter, biometric };
+      const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+      await enableBiometrics(unlocked.vaultKey, 'u1', store, {
+        secureStore: secureStore.adapter,
+        biometric,
+      });
+      const first = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      const expiry = profiles.get('u1')?.rememberedExpiresAt;
+      const wrappedKey = profiles.get('u1')?.rememberedWrappedKey;
+      expect(expiry).toBeGreaterThan(Date.now());
+      first.unmount();
+
+      // A fresh provider with auto-lock on stays locked, so the
+      // biometric path is exercised instead of the silent restore.
+      autoLockStore.value = true;
+      const second = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      let ok = false;
+      await act(async () => {
+        ok = await captured!.unlockWithBiometrics();
+      });
+      expect(ok).toBe(true);
+      // The expiry is anchored to the master-password unlock: the
+      // biometric unlock neither extends nor replaces it.
+      expect(profiles.get('u1')?.rememberedExpiresAt).toBe(expiry);
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBe(wrappedKey);
+
+      // The same holds for an already-expired copy: biometrics open
+      // the vault for this session but do not renew silent access.
+      second.unmount();
+      const expired = profiles.get('u1') as VaultProfile;
+      profiles.set('u1', { ...expired, rememberedExpiresAt: 1 });
+      autoLockStore.value = false;
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await sleep(100);
+      expect(captured?.locked).toBe(true);
+      // Only the remembered wrapping key is removed; the biometric
+      // wrapping key stays, so the map is not empty.
+      await waitFor(() => expect(secureStore.map.has(REMEMBERED_WRAPPING_KEY_ALIAS)).toBe(false));
+      expect(secureStore.map.has(BIOMETRIC_WRAPPING_KEY_ALIAS)).toBe(true);
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBeDefined();
+      expect(profiles.get('u1')?.rememberedExpiresAt).toBe(1);
+    });
+
+    it('blocks biometric unlock while the remembered copy is expired, until the password renews it', async () => {
+      const { store, profiles } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore();
+      const biometric: BiometricAdapter = {
+        hasHardware: async () => true,
+        isEnrolled: async () => true,
+        authenticate: jest.fn(async () => true),
+      };
+      const deps = { ...DEPS, secureStore: secureStore.adapter, biometric };
+      const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+      await enableBiometrics(unlocked.vaultKey, 'u1', store, {
+        secureStore: secureStore.adapter,
+        biometric,
+      });
+      const first = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      const expired = profiles.get('u1') as VaultProfile;
+      profiles.set('u1', { ...expired, rememberedExpiresAt: 1 });
+      first.unmount();
+
+      render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await waitFor(() => expect(captured?.biometricAvailable).toBe(false));
+      expect(captured?.locked).toBe(true);
+      let ok = true;
+      await act(async () => {
+        ok = await captured!.unlockWithBiometrics();
+      });
+      expect(ok).toBe(false);
+      expect(captured?.locked).toBe(true);
+      expect(captured?.unlockError).toMatch(/expired/i);
+      expect(biometric.authenticate).not.toHaveBeenCalled();
+
+      // The master password is compulsory: it renews the copy and
+      // makes biometrics available again.
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      expect(captured?.locked).toBe(false);
+      expect(profiles.get('u1')?.rememberedExpiresAt as number).toBeGreaterThan(Date.now());
+      await waitFor(() => expect(captured?.biometricAvailable).toBe(true));
+    });
+
+    it('keeps the expired marker when locking or turning auto-lock on', async () => {
+      const { store, profiles } = makeStore();
+      const secureStore = makeSecureStore();
+      const autoLockStore = makeAutoLockStore();
+      const deps = { ...DEPS, secureStore: secureStore.adapter };
+      const first = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      const expired = profiles.get('u1') as VaultProfile;
+      profiles.set('u1', { ...expired, rememberedExpiresAt: 1 });
+      act(() => {
+        captured!.lock();
+      });
+      expect(captured?.locked).toBe(true);
+      await waitFor(() => expect(secureStore.map.size).toBe(0));
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBeDefined();
+      expect(profiles.get('u1')?.rememberedExpiresAt).toBe(1);
+      first.unmount();
+
+      // Turning auto-lock on from an expired state likewise keeps
+      // the marker: only the password clears it.
+      const second = render(
+        <VaultProvider
+          userId="u1"
+          store={store}
+          vaultDeps={deps}
+          autoLockStore={autoLockStore.store}
+          migrationRunner={noopMigration}
+        >
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      const expiredAgain = profiles.get('u1') as VaultProfile;
+      profiles.set('u1', { ...expiredAgain, rememberedExpiresAt: 1 });
+      await act(async () => {
+        captured!.setAutoLockEnabled(true);
+      });
+      await waitFor(() => expect(secureStore.map.size).toBe(0));
+      expect(profiles.get('u1')?.rememberedWrappedKey).toBeDefined();
+      expect(profiles.get('u1')?.rememberedExpiresAt).toBe(1);
+      second.unmount();
+    });
   });
 
   describe('biometrics', () => {

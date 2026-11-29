@@ -585,6 +585,11 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: '#6c6c70',
   },
+  autoLockDescription: {
+    marginTop: 8,
+    fontSize: 14,
+    color: '#6c6c70',
+  },
   debugText: {
     fontSize: 12,
     color: '#6c6c70',

@@ -41,6 +41,22 @@ import {
  * Device enrolment is a separate step; this module knows nothing
  * about it.
  *
+ * Remembered unlock is the same wrapped-copy mechanism with no
+ * prompt at all: it exists only while auto-lock is off, and it is
+ * the deliberate trade-off that makes "remember the vault until
+ * auto-lock is turned on" possible after the app process dies.
+ * While its wrapping key is in SecureStore and its wrapped copy is
+ * in the profile, anyone who can open the app on this device opens
+ * the vault. The copy expires 30 days after the master-password
+ * unlock that stored it; after that the master password must be
+ * typed again to renew it, biometric unlocks do not renew it, and
+ * biometric unlock is unavailable until the password is typed.
+ * The provider must therefore remove both halves when auto-lock is
+ * turned on and on every explicit lock, and must never attempt a
+ * remembered restore while the persisted auto-lock preference is
+ * on or the copy has expired. This module only stores, reads, and
+ * removes the halves; it does not decide when they may be used.
+ *
  * Firestore access is injected through VaultProfileStore so unlock
  * stays storage-agnostic and testable without Firebase. Biometric and
  * SecureStore access are likewise injected through VaultDeps; the
@@ -158,6 +174,49 @@ export const BIOMETRIC_KEY_WRAP_AAD = 'aguslist:biometric:v1';
 
 /** SecureStore entry holding only the biometric wrapping key, never the Vault Key. */
 export const BIOMETRIC_WRAPPING_KEY_ALIAS = 'agus_list_biometric_wrapping_key';
+
+/** AAD binding the remembered-wrapped Vault Key to its purpose. */
+export const REMEMBERED_KEY_WRAP_AAD = 'aguslist:remembered:v1';
+
+/** SecureStore entry holding only the remembered wrapping key, never the Vault Key. */
+export const REMEMBERED_WRAPPING_KEY_ALIAS = 'agus_list_remembered_wrapping_key';
+
+/** How long a remembered wrapping key stays usable: 30 days from the master-password unlock that stored it. */
+export const REMEMBERED_KEY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Whether the remembered copy in a profile is expired: no expiry
+ * field (written before expiry existed) counts as expired, as does
+ * an expiry at or before `nowMs`. Expiry is enforced by the app
+ * reading the profile; the AEAD tag itself carries no time bound,
+ * so callers must also delete the wrapping key once a copy has
+ * expired rather than leaving both halves in place.
+ */
+export function isRememberedUnlockExpired(
+  profile: VaultProfile,
+  nowMs: number = Date.now()
+): boolean {
+  return profile.rememberedExpiresAt === undefined || nowMs >= profile.rememberedExpiresAt;
+}
+
+/**
+ * Whether a profile carries a remembered copy whose expiry has
+ * passed (or that never got an expiry). A profile with no
+ * remembered copy at all is not blocked: biometrics keep working
+ * for users who never relied on remembered unlock. A blocked
+ * profile is a marker that the master password is compulsory:
+ * only typing the password and storing a fresh copy clears it.
+ */
+export function hasExpiredRememberedUnlock(profile: VaultProfile | null): boolean {
+  if (
+    !profile ||
+    profile.rememberedWrappedKey === undefined ||
+    profile.rememberedWrapNonce === undefined
+  ) {
+    return false;
+  }
+  return isRememberedUnlockExpired(profile);
+}
 
 function defaultBiometricAdapter(): BiometricAdapter {
   return {
@@ -324,6 +383,12 @@ export async function unlockWithPassword(
  * failure) fails closed; callers fall back to the master-password form.
  * The AEAD authentication tag on the wrapped copy is the verification:
  * a successful unwrap yields exactly the Vault Key that was wrapped.
+ *
+ * Biometrics are unavailable while the profile carries an expired
+ * remembered copy: the master password is compulsory then, to force
+ * the password to be remembered and to renew the remembered copy.
+ * The check runs before any biometric prompt is shown, so an
+ * expired copy never prompts.
  */
 export async function unlockWithBiometrics(
   userId: string,
@@ -338,6 +403,11 @@ export async function unlockWithBiometrics(
     !profile.biometricWrapNonce
   ) {
     throw new VaultUnlockError('Biometric unlock is not set up for this vault.');
+  }
+  if (hasExpiredRememberedUnlock(profile)) {
+    throw new VaultUnlockError(
+      'Remembered unlock has expired. Enter your master password to renew it. Biometric unlock is unavailable until then.'
+    );
   }
   const biometric = deps.biometric ?? defaultBiometricAdapter();
   const secureStore = deps.secureStore ?? defaultSecureStoreAdapter();
@@ -434,24 +504,163 @@ export async function disableBiometrics(
   await secureStore.deleteItem(BIOMETRIC_WRAPPING_KEY_ALIAS);
   const profile = await store.getVaultProfile(userId);
   if (profile) {
-    const updated: VaultProfile = {
-      userId: profile.userId,
-      schemaVersion: profile.schemaVersion,
-      kdf: profile.kdf,
-      verifier: profile.verifier,
-      biometricEnabled: false,
-      ...(profile.wrappedVaultKey !== undefined && profile.wrappedVaultKeyNonce !== undefined
-        ? {
-            wrappedVaultKey: profile.wrappedVaultKey,
-            wrappedVaultKeyNonce: profile.wrappedVaultKeyNonce,
-          }
-        : {}),
-    };
+    // Spread preserves the remembered copy (and any other profile
+    // fields); only the biometric halves are removed.
+    const updated: VaultProfile = { ...profile, biometricEnabled: false };
+    delete updated.biometricWrappedKey;
+    delete updated.biometricWrapNonce;
     await store.saveVaultProfile(updated);
   }
 }
 
-/** Whether biometric unlock can be attempted right now. Never throws. */
+/**
+ * Enables remembered unlock for an already-unlocked vault, the
+ * no-prompt counterpart of enableBiometrics: a fresh wrapping key
+ * is stored in SecureStore and the Vault Key is stored only in
+ * wrapped form in the vault profile, with an expiry 30 days ahead.
+ * Re-enabling renews both the wrapping key and the expiry. If
+ * saving the profile fails, the SecureStore entry is removed again
+ * so no orphaned wrapping key remains. Callers must only call this
+ * after a master-password unlock while auto-lock is off: biometric
+ * unlocks must not call it, or the expiry would drift away from
+ * the last master-password entry.
+ */
+export async function enableRememberedUnlock(
+  vaultKey: Uint8Array,
+  userId: string,
+  store: VaultProfileStore,
+  deps: VaultDeps = {}
+): Promise<VaultProfile> {
+  if (vaultKey.length !== VAULT_KEY_LENGTH) {
+    throw new VaultUnlockError('The vault must be unlocked to remember it.');
+  }
+  const secureStore = deps.secureStore ?? defaultSecureStoreAdapter();
+  const profile = await store.getVaultProfile(userId);
+  if (!profile) {
+    throw new VaultUnlockError('Set up the vault with a master password first.');
+  }
+  const wrappingKey = randomBytes(VAULT_KEY_LENGTH);
+  try {
+    const wrapped = wrapKey(vaultKey, wrappingKey, REMEMBERED_KEY_WRAP_AAD);
+    await secureStore.setItem(REMEMBERED_WRAPPING_KEY_ALIAS, bytesToBase64(wrappingKey));
+    try {
+      const updated: VaultProfile = {
+        ...profile,
+        rememberedWrappedKey: wrapped.ciphertext,
+        rememberedWrapNonce: wrapped.nonce,
+        rememberedExpiresAt: Date.now() + REMEMBERED_KEY_TTL_MS,
+      };
+      await store.saveVaultProfile(updated);
+      return updated;
+    } catch (error) {
+      await secureStore.deleteItem(REMEMBERED_WRAPPING_KEY_ALIAS);
+      throw error;
+    }
+  } finally {
+    zeroBytes(wrappingKey);
+  }
+}
+
+/** Removes remembered unlock: the wrapping key and the wrapped copy. */
+export async function disableRememberedUnlock(
+  userId: string,
+  store: VaultProfileStore,
+  deps: VaultDeps = {}
+): Promise<void> {
+  const secureStore = deps.secureStore ?? defaultSecureStoreAdapter();
+  // The wrapping key goes first: without it the wrapped copy in the
+  // profile cannot be used even if saving the stripped profile fails.
+  await secureStore.deleteItem(REMEMBERED_WRAPPING_KEY_ALIAS);
+  const profile = await store.getVaultProfile(userId);
+  if (profile) {
+    const updated: VaultProfile = { ...profile };
+    delete updated.rememberedWrappedKey;
+    delete updated.rememberedWrapNonce;
+    delete updated.rememberedExpiresAt;
+    await store.saveVaultProfile(updated);
+  }
+}
+
+/** Deletes only the remembered wrapping key from SecureStore. The profile copy is left untouched. */
+export async function deleteRememberedWrappingKey(deps: VaultDeps = {}): Promise<void> {
+  const secureStore = deps.secureStore ?? defaultSecureStoreAdapter();
+  await secureStore.deleteItem(REMEMBERED_WRAPPING_KEY_ALIAS);
+}
+
+/**
+ * Revokes remembered unlock, preserving an expired copy as the
+ * marker that the master password is compulsory. When the copy has
+ * expired, only the wrapping key is deleted: stripping the profile
+ * copy too would erase the marker, and the next launch would offer
+ * biometrics again without the password ever being typed. When the
+ * copy has not expired, both halves are removed, as before.
+ */
+export async function revokeRememberedUnlock(
+  userId: string,
+  store: VaultProfileStore,
+  deps: VaultDeps = {}
+): Promise<void> {
+  const profile = await store.getVaultProfile(userId);
+  if (hasExpiredRememberedUnlock(profile)) {
+    await deleteRememberedWrappingKey(deps);
+    return;
+  }
+  await disableRememberedUnlock(userId, store, deps);
+}
+
+/**
+ * Unlocks with the remembered copy, with no password and no
+ * biometric prompt. Any failure (never enabled, expired, missing
+ * wrapping key, authentication-tag failure) fails closed; callers
+ * fall back to the master-password form, and re-entering the master
+ * password renews the copy. The AEAD authentication tag on the
+ * wrapped copy is the verification: a successful unwrap yields
+ * exactly the Vault Key that was wrapped. Callers must only call
+ * this while the persisted auto-lock preference is off.
+ */
+export async function unlockWithRememberedKey(
+  userId: string,
+  store: VaultProfileStore,
+  deps: VaultDeps = {}
+): Promise<UnlockResult> {
+  const profile = await store.getVaultProfile(userId);
+  if (!profile || !profile.rememberedWrappedKey || !profile.rememberedWrapNonce) {
+    throw new VaultUnlockError('Remembered unlock is not set up for this vault.');
+  }
+  if (isRememberedUnlockExpired(profile)) {
+    throw new VaultUnlockError(
+      'Remembered unlock has expired. Enter your master password to renew it.'
+    );
+  }
+  const secureStore = deps.secureStore ?? defaultSecureStoreAdapter();
+  const wrappingKeyValue = await secureStore.getItem(REMEMBERED_WRAPPING_KEY_ALIAS);
+  if (!wrappingKeyValue) {
+    throw new VaultUnlockError('Remembered unlock is not set up for this vault.');
+  }
+  try {
+    const vaultKey = unwrapKey(
+      {
+        ciphertext: profile.rememberedWrappedKey,
+        nonce: profile.rememberedWrapNonce,
+      },
+      base64ToBytes(wrappingKeyValue),
+      REMEMBERED_KEY_WRAP_AAD
+    );
+    return { vaultKey, profile, isNewProfile: false };
+  } catch (error) {
+    if (error instanceof VaultCryptoError) {
+      throw new VaultUnlockError('Remembered unlock could not verify the vault key.');
+    }
+    throw error;
+  }
+}
+
+/**
+ * Whether biometric unlock can be attempted right now. Never throws.
+ * An expired remembered copy makes it unavailable: the master
+ * password is compulsory until a fresh copy is stored, so callers
+ * that auto-prompt on availability must not prompt in that case.
+ */
 export async function isBiometricUnlockAvailable(
   userId: string,
   store: VaultProfileStore,
@@ -465,6 +674,9 @@ export async function isBiometricUnlockAvailable(
       !profile.biometricWrappedKey ||
       !profile.biometricWrapNonce
     ) {
+      return false;
+    }
+    if (hasExpiredRememberedUnlock(profile)) {
       return false;
     }
     const biometric = deps.biometric ?? defaultBiometricAdapter();

@@ -4,6 +4,7 @@ import {
   enableOfflinePersistence,
   filterVaultItems,
   getUserSettings,
+  getAutoLockEnabled,
   getVaultItemDocument,
   getVaultItems,
   getVaultProfile,
@@ -14,6 +15,7 @@ import {
   removeLegacySource,
   removeVaultItem,
   restoreFromFirestore,
+  saveAutoLockEnabled,
   saveVaultItem,
   saveVaultProfile,
   type StorageFirestore,
@@ -98,6 +100,23 @@ describe('Storage', () => {
       });
       await saveVaultProfile(profile);
       await expect(getVaultProfile('u1')).resolves.toEqual(profile);
+    });
+
+    it('stores the auto-lock preference per device and reads it back', async () => {
+      const getItem = AsyncStorage.getItem as jest.Mock;
+      getItem.mockResolvedValueOnce('true');
+      await expect(getAutoLockEnabled('u1')).resolves.toBe(true);
+      getItem.mockResolvedValueOnce('false');
+      await expect(getAutoLockEnabled('u1')).resolves.toBe(false);
+      getItem.mockResolvedValueOnce(null);
+      await expect(getAutoLockEnabled('u1')).resolves.toBeNull();
+      getItem.mockResolvedValueOnce('garbage');
+      await expect(getAutoLockEnabled('u1')).resolves.toBeNull();
+      await saveAutoLockEnabled('u1', true);
+      expect(AsyncStorage.setItem).toHaveBeenCalledWith('alist:autoLockEnabled:u1', 'true');
+      await saveAutoLockEnabled('u1', false);
+      expect(AsyncStorage.setItem).toHaveBeenCalledWith('alist:autoLockEnabled:u1', 'false');
+      await expect(getAutoLockEnabled('')).resolves.toBeNull();
     });
 
     it('returns null for a missing profile or an empty user id', async () => {

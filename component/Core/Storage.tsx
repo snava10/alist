@@ -199,6 +199,40 @@ export async function saveVaultProfile(profile: VaultProfile): Promise<void> {
   await getFirestoreClient().collection('VaultProfiles').doc(validated.userId).set(validated);
 }
 
+// ── Auto-lock preference (per device, non-sensitive) ───────────────────────
+// A boolean only; it never holds a key or a password. It is stored
+// locally, not in Firestore, because it gates the remembered unlock
+// on this device: a remembered copy must never be used on a device
+// whose own preference is on, even if the copy still exists in the
+// shared profile. The key deliberately does not start with `_ali_`,
+// so the legacy migration never treats it as legacy data.
+
+function autoLockPreferenceKey(userId: string): string {
+  return `alist:autoLockEnabled:${userId}`;
+}
+
+/** The stored auto-lock preference, or null when it was never set. */
+export async function getAutoLockEnabled(userId: string): Promise<boolean | null> {
+  if (!userId) {
+    return null;
+  }
+  const raw = await AsyncStorage.getItem(autoLockPreferenceKey(userId));
+  if (raw === 'true') {
+    return true;
+  }
+  if (raw === 'false') {
+    return false;
+  }
+  return null;
+}
+
+export async function saveAutoLockEnabled(userId: string, enabled: boolean): Promise<void> {
+  if (!userId) {
+    return;
+  }
+  await AsyncStorage.setItem(autoLockPreferenceKey(userId), enabled ? 'true' : 'false');
+}
+
 // ── Vault items (schema v2) ───────────────────────────────────────────────
 // Vault reads and writes require the in-memory vault key held by the
 // vault provider; without it they fail closed. Each document is

@@ -3,18 +3,26 @@ import { VaultProfile } from '../DataModel';
 import {
   BIOMETRIC_WRAPPING_KEY_ALIAS,
   MASTER_PASSWORD_MIN_LENGTH,
+  REMEMBERED_KEY_TTL_MS,
+  REMEMBERED_WRAPPING_KEY_ALIAS,
   VAULT_KEY_WRAP_AAD,
   BiometricAdapter,
   SecureStoreAdapter,
   VaultProfileStore,
   VaultUnlockError,
+  deleteRememberedWrappingKey,
   disableBiometrics,
+  disableRememberedUnlock,
   enableBiometrics,
+  enableRememberedUnlock,
   evaluateMasterPassword,
+  hasExpiredRememberedUnlock,
   isBiometricUnlockAvailable,
   lockVaultKey,
+  revokeRememberedUnlock,
   unlockWithBiometrics,
   unlockWithPassword,
+  unlockWithRememberedKey,
 } from '../Vault';
 import {
   base64ToBytes,
@@ -317,6 +325,101 @@ describe('biometric unlock', () => {
     ).rejects.toThrow(/not set up/);
   });
 
+  it('rejects biometric unlock without prompting when the remembered copy has expired', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const unlocked = await enableForUser(store, adapter, makeBiometric());
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1') as VaultProfile;
+    expect(hasExpiredRememberedUnlock(profile)).toBe(false);
+    profiles.set('u1', { ...profile, rememberedExpiresAt: 1 });
+    expect(hasExpiredRememberedUnlock(profiles.get('u1') as VaultProfile)).toBe(true);
+    const biometric = makeBiometric();
+    await expect(
+      unlockWithBiometrics('u1', store, { secureStore: adapter, biometric })
+    ).rejects.toThrow(/expired.*master password/i);
+    expect(biometric.authenticate).not.toHaveBeenCalled();
+    expect(map.has(REMEMBERED_WRAPPING_KEY_ALIAS)).toBe(true);
+  });
+
+  it('rejects biometric unlock without prompting when the remembered copy has no expiry', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await enableForUser(store, adapter, makeBiometric());
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1') as VaultProfile;
+    const { rememberedExpiresAt: _expiry, ...withoutExpiry } = profile;
+    profiles.set('u1', withoutExpiry as VaultProfile);
+    const biometric = makeBiometric();
+    await expect(
+      unlockWithBiometrics('u1', store, { secureStore: adapter, biometric })
+    ).rejects.toThrow(/expired/);
+    expect(biometric.authenticate).not.toHaveBeenCalled();
+  });
+
+  it('still unlocks with biometrics when the remembered copy has not expired', async () => {
+    const { store } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await enableForUser(store, adapter, makeBiometric());
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const biometric = makeBiometric();
+    const result = await unlockWithBiometrics('u1', store, { secureStore: adapter, biometric });
+    expect(result.vaultKey).toEqual(unlocked.vaultKey);
+    expect(biometric.authenticate).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports biometric unlock unavailable when the remembered copy has expired', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await enableForUser(store, adapter, makeBiometric());
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const deps = { secureStore: adapter, biometric: makeBiometric() };
+    expect(await isBiometricUnlockAvailable('u1', store, deps)).toBe(true);
+    const profile = profiles.get('u1') as VaultProfile;
+    profiles.set('u1', { ...profile, rememberedExpiresAt: 1 });
+    expect(await isBiometricUnlockAvailable('u1', store, deps)).toBe(false);
+  });
+
+  it('revoking an expired remembered copy keeps the expired marker and the biometric copy', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const unlocked = await enableForUser(store, adapter, makeBiometric());
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1') as VaultProfile;
+    profiles.set('u1', { ...profile, rememberedExpiresAt: 1 });
+    await revokeRememberedUnlock('u1', store, { secureStore: adapter });
+    expect(map.has(REMEMBERED_WRAPPING_KEY_ALIAS)).toBe(false);
+    expect(map.has(BIOMETRIC_WRAPPING_KEY_ALIAS)).toBe(true);
+    const remaining = profiles.get('u1');
+    expect(remaining?.rememberedWrappedKey).toBeDefined();
+    expect(remaining?.rememberedExpiresAt).toBe(1);
+    expect(remaining?.biometricWrappedKey).toBeDefined();
+  });
+
+  it('revoking an unexpired remembered copy removes the copy entirely', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const unlocked = await enableForUser(store, adapter, makeBiometric());
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    await revokeRememberedUnlock('u1', store, { secureStore: adapter });
+    expect(map.has(REMEMBERED_WRAPPING_KEY_ALIAS)).toBe(false);
+    const remaining = profiles.get('u1');
+    expect(remaining?.rememberedWrappedKey).toBeUndefined();
+    expect(remaining?.rememberedExpiresAt).toBeUndefined();
+    expect(remaining?.biometricWrappedKey).toBeDefined();
+  });
+
+  it('deleting only the remembered wrapping key leaves the profile copy untouched', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const unlocked = await enableForUser(store, adapter, makeBiometric());
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const before = profiles.get('u1');
+    await deleteRememberedWrappingKey({ secureStore: adapter });
+    expect(map.has(REMEMBERED_WRAPPING_KEY_ALIAS)).toBe(false);
+    expect(profiles.get('u1')).toEqual(before);
+  });
+
   it('rejects biometric unlock when the wrapped copy is tampered with', async () => {
     const { store, profiles } = makeStore();
     const { adapter } = makeSecureStore();
@@ -438,6 +541,204 @@ describe('biometric unlock', () => {
       isEnrolled.mockResolvedValue(false);
       authenticate.mockResolvedValue({ success: false });
     }
+  });
+});
+
+describe('remembered unlock', () => {
+  function makeSecureStore() {
+    const map = new Map<string, string>();
+    const adapter: SecureStoreAdapter = {
+      getItem: async (key: string) => map.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        map.set(key, value);
+      },
+      deleteItem: async (key: string) => {
+        map.delete(key);
+      },
+    };
+    return { adapter, map };
+  }
+
+  it('unlocks without a password or a biometric prompt after enablement', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1');
+    expect(profile?.rememberedWrappedKey).toBeDefined();
+    expect(profile?.rememberedWrapNonce).toBeDefined();
+    const storedWrappingKey = map.get(REMEMBERED_WRAPPING_KEY_ALIAS);
+    expect(storedWrappingKey).toBeDefined();
+    expect(base64ToBytes(storedWrappingKey as string)).toHaveLength(VAULT_KEY_LENGTH);
+    expect(base64ToBytes(storedWrappingKey as string)).not.toEqual(unlocked.vaultKey);
+
+    // No biometric adapter is supplied at all: the remembered path
+    // must never prompt. A supplied adapter that throws would prove
+    // the same, but omitting it proves no prompt is even attempted.
+    const result = await unlockWithRememberedKey('u1', store, { secureStore: adapter });
+    expect(result.vaultKey).toEqual(unlocked.vaultKey);
+    expect(result.isNewProfile).toBe(false);
+  });
+
+  it('sets the remembered expiry 30 days ahead when enabling', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const before = Date.now();
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const after = Date.now();
+    expect(REMEMBERED_KEY_TTL_MS).toBe(30 * 24 * 60 * 60 * 1000);
+    const expiry = profiles.get('u1')?.rememberedExpiresAt;
+    expect(expiry).toBeDefined();
+    expect(expiry as number).toBeGreaterThanOrEqual(before + REMEMBERED_KEY_TTL_MS);
+    expect(expiry as number).toBeLessThanOrEqual(after + REMEMBERED_KEY_TTL_MS);
+  });
+
+  it('rejects remembered unlock once the expiry has passed', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1') as VaultProfile;
+    profiles.set('u1', { ...profile, rememberedExpiresAt: 1 });
+    await expect(unlockWithRememberedKey('u1', store, { secureStore: adapter })).rejects.toThrow(
+      /expired/
+    );
+  });
+
+  it('rejects remembered unlock when the copy has no expiry', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1') as VaultProfile;
+    const { rememberedExpiresAt: _expiry, ...withoutExpiry } = profile;
+    profiles.set('u1', withoutExpiry as VaultProfile);
+    await expect(unlockWithRememberedKey('u1', store, { secureStore: adapter })).rejects.toThrow(
+      /expired/
+    );
+  });
+
+  it('renews an expired copy when it is enabled again', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1') as VaultProfile;
+    profiles.set('u1', { ...profile, rememberedExpiresAt: 1 });
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    expect(profiles.get('u1')?.rememberedExpiresAt as number).toBeGreaterThan(
+      Date.now() + REMEMBERED_KEY_TTL_MS - 1000
+    );
+    const renewed = await unlockWithRememberedKey('u1', store, { secureStore: adapter });
+    expect(renewed.vaultKey).toEqual(unlocked.vaultKey);
+  });
+
+  it('rejects remembered unlock when it was never enabled', async () => {
+    const { store } = makeStore();
+    await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const { adapter } = makeSecureStore();
+    await expect(unlockWithRememberedKey('u1', store, { secureStore: adapter })).rejects.toThrow(
+      /not set up/
+    );
+  });
+
+  it('rejects remembered unlock when the wrapping key is missing from SecureStore', async () => {
+    const { store } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    map.delete(REMEMBERED_WRAPPING_KEY_ALIAS);
+    await expect(unlockWithRememberedKey('u1', store, { secureStore: adapter })).rejects.toThrow(
+      /not set up/
+    );
+  });
+
+  it('rejects remembered unlock when the wrapped copy is tampered with', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1') as VaultProfile;
+    const ciphertext = profile.rememberedWrappedKey ?? '';
+    const tampered = (ciphertext[0] === 'A' ? 'B' : 'A') + ciphertext.slice(1);
+    profiles.set('u1', { ...profile, rememberedWrappedKey: tampered });
+    await expect(unlockWithRememberedKey('u1', store, { secureStore: adapter })).rejects.toThrow(
+      /could not verify/
+    );
+  });
+
+  it('disabling remembered unlock preserves biometrics and the password path', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const biometricAdapter: BiometricAdapter = {
+      hasHardware: async () => true,
+      isEnrolled: async () => true,
+      authenticate: jest.fn(async () => true),
+    };
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableBiometrics(unlocked.vaultKey, 'u1', store, {
+      secureStore: adapter,
+      biometric: biometricAdapter,
+    });
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    expect(map.has(BIOMETRIC_WRAPPING_KEY_ALIAS)).toBe(true);
+    await disableRememberedUnlock('u1', store, { secureStore: adapter });
+    expect(map.has(REMEMBERED_WRAPPING_KEY_ALIAS)).toBe(false);
+    const profile = profiles.get('u1');
+    expect(profile?.rememberedWrappedKey).toBeUndefined();
+    expect(profile?.rememberedWrapNonce).toBeUndefined();
+    expect(profile?.rememberedExpiresAt).toBeUndefined();
+    expect(profile?.biometricEnabled).toBe(true);
+    expect(profile?.biometricWrappedKey).toBeDefined();
+    expect(map.has(BIOMETRIC_WRAPPING_KEY_ALIAS)).toBe(true);
+    await expect(unlockWithRememberedKey('u1', store, { secureStore: adapter })).rejects.toThrow(
+      /not set up/
+    );
+    const retry = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    expect(retry.vaultKey).toEqual(unlocked.vaultKey);
+  });
+
+  it('disabling biometrics preserves the remembered copy', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const biometricAdapter: BiometricAdapter = {
+      hasHardware: async () => true,
+      isEnrolled: async () => true,
+      authenticate: jest.fn(async () => true),
+    };
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableBiometrics(unlocked.vaultKey, 'u1', store, {
+      secureStore: adapter,
+      biometric: biometricAdapter,
+    });
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    await disableBiometrics('u1', store, { secureStore: adapter });
+    const profile = profiles.get('u1');
+    expect(profile?.biometricEnabled).toBe(false);
+    expect(profile?.rememberedWrappedKey).toBeDefined();
+    const result = await unlockWithRememberedKey('u1', store, { secureStore: adapter });
+    expect(result.vaultKey).toEqual(unlocked.vaultKey);
+  });
+
+  it('removes the SecureStore entry again when saving the profile fails', async () => {
+    const { store, profiles } = makeStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const { adapter, map } = makeSecureStore();
+    const failingStore: VaultProfileStore = {
+      getVaultProfile: store.getVaultProfile,
+      saveVaultProfile: async (profile: VaultProfile) => {
+        if (profile.rememberedWrappedKey !== undefined) {
+          throw new Error('store unavailable');
+        }
+        await store.saveVaultProfile(profile);
+      },
+    };
+    await expect(
+      enableRememberedUnlock(unlocked.vaultKey, 'u1', failingStore, { secureStore: adapter })
+    ).rejects.toThrow('store unavailable');
+    expect(map.has(REMEMBERED_WRAPPING_KEY_ALIAS)).toBe(false);
+    expect(profiles.get('u1')?.rememberedWrappedKey).toBeUndefined();
   });
 });
 
