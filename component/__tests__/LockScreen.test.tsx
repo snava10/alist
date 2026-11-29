@@ -193,16 +193,21 @@ describe('LockScreen', () => {
     expect(screen.queryByTestId('biometric-unlock-button')).toBeNull();
   });
 
-  it('toggles password visibility', async () => {
+  it('toggles each password field visibility independently with its own eye icon', async () => {
     const { store } = makeStore();
     renderLockScreen(store);
     await waitFor(() => {
       expect(screen.getByTestId('confirm-master-password-input')).toBeTruthy();
     });
+    expect(screen.queryByTestId('toggle-password-visibility')).toBeNull();
     const input = screen.getByTestId('master-password-input');
     expect(input.props.secureTextEntry).toBe(true);
-    fireEvent.press(screen.getByTestId('toggle-password-visibility'));
+    expect(screen.getAllByTestId('eye-off-outline')).toHaveLength(2);
+    fireEvent.press(screen.getByTestId('master-password-input-visibility-toggle'));
     expect(screen.getByTestId('master-password-input').props.secureTextEntry).toBe(false);
+    expect(screen.getAllByTestId('eye-outline')).toHaveLength(1);
+    expect(screen.getByTestId('confirm-master-password-input').props.secureTextEntry).toBe(true);
+    fireEvent.press(screen.getByTestId('confirm-master-password-input-visibility-toggle'));
     expect(screen.getByTestId('confirm-master-password-input').props.secureTextEntry).toBe(false);
   });
 

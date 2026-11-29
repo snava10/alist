@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import globalStyles from './Core/GlobalStyles';
 import { useVaultContext } from './Core/VaultContext';
 import RecoveryKeyDisplay from './RecoveryKeyDisplay';
+import PasswordInput from './PasswordInput';
 
 const STRENGTH_LABELS = {
   weak: 'Weak',
@@ -57,7 +58,6 @@ export default function LockScreen() {
   const vault = useVaultContext();
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [showRecoveryForm, setShowRecoveryForm] = useState(false);
   const [recoveryKey, setRecoveryKey] = useState('');
 
@@ -268,38 +268,20 @@ export default function LockScreen() {
         </>
       ) : (
         <>
-          <TextInput
+          <PasswordInput
             testID="master-password-input"
-            style={styles.input}
-            placeholder="Master password"
-            placeholderTextColor="#6e6e6e"
-            secureTextEntry={!showPassword}
-            autoCapitalize="none"
-            autoCorrect={false}
             value={password}
             onChangeText={setPassword}
+            placeholder="Master password"
           />
           {isPolicyForm ? (
-            <TextInput
+            <PasswordInput
               testID="confirm-master-password-input"
-              style={styles.input}
-              placeholder="Confirm master password"
-              placeholderTextColor="#6e6e6e"
-              secureTextEntry={!showPassword}
-              autoCapitalize="none"
-              autoCorrect={false}
               value={confirmPassword}
               onChangeText={setConfirmPassword}
+              placeholder="Confirm master password"
             />
           ) : null}
-          <Pressable
-            testID="toggle-password-visibility"
-            accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-            style={styles.textButton}
-            onPress={() => setShowPassword(!showPassword)}
-          >
-            <Text>{showPassword ? 'Hide password' : 'Show password'}</Text>
-          </Pressable>
           {isPolicyForm && evaluation ? (
             <View testID="master-password-requirements" style={styles.requirements}>
               {requirements.map((requirement) => (

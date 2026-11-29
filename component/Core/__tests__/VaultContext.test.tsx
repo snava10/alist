@@ -1241,7 +1241,7 @@ describe('VaultProvider recovery', () => {
   });
 
   it('changes the master password through the provider and re-issues recovery', async () => {
-    const { store, profiles } = makeStore();
+    const { store } = makeStore();
     const { display } = await setUpRecovery(store);
     render(
       <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
@@ -1253,20 +1253,11 @@ describe('VaultProvider recovery', () => {
     });
     expect(captured?.recoveryEnabled).toBe(true);
 
-    let thrown: unknown;
-    await act(async () => {
-      try {
-        await captured!.changeMasterPassword('wrong horse', NEW_PASSWORD);
-      } catch (error) {
-        thrown = error;
-      }
-    });
-    expect(thrown).toMatchObject({ message: expect.stringMatching(/incorrect/) });
-    expect(profiles.get('u1')?.recoveryWrappedKey).toBeDefined();
-
+    // No current password is asked for: the unlocked session is
+    // the authorization, so changing needs only the new password.
     let newDisplay: string | null = null;
     await act(async () => {
-      newDisplay = await captured!.changeMasterPassword(TEST_PASSWORD, NEW_PASSWORD);
+      newDisplay = await captured!.changeMasterPassword(NEW_PASSWORD);
     });
     expect(newDisplay).toBeDefined();
     expect(newDisplay).not.toBe(display);
@@ -1289,7 +1280,7 @@ describe('VaultProvider recovery', () => {
       await captured!.unlockWithPassword(TEST_PASSWORD);
     });
     await act(async () => {
-      await captured!.changeMasterPassword(TEST_PASSWORD, NEW_PASSWORD);
+      await captured!.changeMasterPassword(NEW_PASSWORD);
     });
     first.unmount();
     render(
@@ -1353,7 +1344,7 @@ describe('VaultProvider recovery', () => {
     thrown = undefined;
     await act(async () => {
       try {
-        await captured!.changeMasterPassword(TEST_PASSWORD, NEW_PASSWORD);
+        await captured!.changeMasterPassword(NEW_PASSWORD);
       } catch (error) {
         thrown = error;
       }

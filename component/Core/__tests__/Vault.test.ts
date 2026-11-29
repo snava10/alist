@@ -865,14 +865,15 @@ describe('recovery key', () => {
     };
 
     await expect(
-      changeMasterPassword('wrong horse', NEW_PASSWORD, 'u1', store, DEPS)
-    ).rejects.toThrow(/incorrect/);
+      changeMasterPassword(randomBytes(16), NEW_PASSWORD, 'u1', store, DEPS)
+    ).rejects.toThrow(/must be unlocked/);
     expect(profiles.get('u1')).toEqual(before);
-    await expect(changeMasterPassword(PASSWORD, 'weak', 'u1', store, DEPS)).rejects.toThrow(
-      /at least 8 characters/
-    );
+    await expect(
+      changeMasterPassword(unlocked.vaultKey, 'weak', 'u1', store, DEPS)
+    ).rejects.toThrow(/at least 8 characters/);
+    expect(profiles.get('u1')).toEqual(before);
 
-    const changed = await changeMasterPassword(PASSWORD, NEW_PASSWORD, 'u1', store, DEPS);
+    const changed = await changeMasterPassword(unlocked.vaultKey, NEW_PASSWORD, 'u1', store, DEPS);
     expect(changed.recoveryKeyDisplay).toBeDefined();
     expect(changed.recoveryKeyDisplay).not.toBe(firstRecovery.recoveryKeyDisplay);
     const after = profiles.get('u1') as VaultProfile;
@@ -906,8 +907,8 @@ describe('recovery key', () => {
 
   it('changes the master password without a recovery key and adds none', async () => {
     const { store, profiles } = makeStore();
-    await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
-    const changed = await changeMasterPassword(PASSWORD, NEW_PASSWORD, 'u1', store, DEPS);
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const changed = await changeMasterPassword(unlocked.vaultKey, NEW_PASSWORD, 'u1', store, DEPS);
     expect(changed.recoveryKeyDisplay).toBeNull();
     expect(profiles.get('u1')?.recoveryWrappedKey).toBeUndefined();
     const reopened = await unlockWithPassword(NEW_PASSWORD, 'u1', store, DEPS);

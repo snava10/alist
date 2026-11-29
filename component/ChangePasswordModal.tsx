@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import globalStyles from './Core/GlobalStyles';
 import { useVaultContextOptional } from './Core/VaultContext';
 import BottomDrawer from './BottomDrawer';
 import RecoveryKeyDisplay from './RecoveryKeyDisplay';
+import PasswordInput from './PasswordInput';
 
 const STRENGTH_LABELS = {
   weak: 'Weak',
@@ -25,11 +26,13 @@ const REQUIREMENTS = [
 
 /**
  * Change-password form, shown from Settings while the vault is
- * unlocked. The current password is verified before anything is
- * written, and the new password must meet the same policy as a
- * newly created one. When a recovery key was set up, changing the
- * password re-issues it: the new key is shown once, through
- * RecoveryKeyDisplay, before this screen closes.
+ * unlocked. Only the new password is asked for: the unlocked
+ * session is the authorization, so a user who forgot the old
+ * password can still set a new one. The new password must meet
+ * the same policy as a newly created one. When a recovery key was
+ * set up, changing the password re-issues it: the new key is
+ * shown once, through RecoveryKeyDisplay, before this screen
+ * closes.
  */
 export default function ChangePasswordModal({
   visible,
@@ -41,10 +44,8 @@ export default function ChangePasswordModal({
   onChanged: (recoveryKeyDisplay: string | null) => void;
 }) {
   const vault = useVaultContextOptional();
-  const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recoveryKeyDisplay, setRecoveryKeyDisplay] = useState<string | null>(null);
@@ -52,11 +53,9 @@ export default function ChangePasswordModal({
   const evaluation = vault?.evaluateMasterPassword(newPassword) ?? null;
   const passwordsMismatch = newPassword !== confirmPassword;
   const showMismatch = confirmPassword.length > 0 && passwordsMismatch;
-  const canSubmit =
-    currentPassword.length > 0 && (evaluation?.isValid ?? false) && !passwordsMismatch && !working;
+  const canSubmit = (evaluation?.isValid ?? false) && !passwordsMismatch && !working;
 
   const resetForm = () => {
-    setCurrentPassword('');
     setNewPassword('');
     setConfirmPassword('');
     setError(null);
@@ -75,7 +74,7 @@ export default function ChangePasswordModal({
     setWorking(true);
     setError(null);
     try {
-      const display = await vault.changeMasterPassword(currentPassword, newPassword);
+      const display = await vault.changeMasterPassword(newPassword);
       if (display !== null) {
         setRecoveryKeyDisplay(display);
       } else {
@@ -138,47 +137,18 @@ export default function ChangePasswordModal({
       ) : (
         <View style={styles.form}>
           <Text style={styles.title}>Change master password</Text>
-          <TextInput
-            testID="current-password-input"
-            style={styles.input}
-            placeholder="Current master password"
-            placeholderTextColor="#6e6e6e"
-            secureTextEntry={!showPassword}
-            autoCapitalize="none"
-            autoCorrect={false}
-            value={currentPassword}
-            onChangeText={setCurrentPassword}
-          />
-          <TextInput
+          <PasswordInput
             testID="new-password-input"
-            style={styles.input}
-            placeholder="New master password"
-            placeholderTextColor="#6e6e6e"
-            secureTextEntry={!showPassword}
-            autoCapitalize="none"
-            autoCorrect={false}
             value={newPassword}
             onChangeText={setNewPassword}
+            placeholder="New master password"
           />
-          <TextInput
+          <PasswordInput
             testID="confirm-new-password-input"
-            style={styles.input}
-            placeholder="Confirm new master password"
-            placeholderTextColor="#6e6e6e"
-            secureTextEntry={!showPassword}
-            autoCapitalize="none"
-            autoCorrect={false}
             value={confirmPassword}
             onChangeText={setConfirmPassword}
+            placeholder="Confirm new master password"
           />
-          <Pressable
-            testID="toggle-password-visibility"
-            accessibilityLabel={showPassword ? 'Hide passwords' : 'Show passwords'}
-            style={styles.textButton}
-            onPress={() => setShowPassword(!showPassword)}
-          >
-            <Text>{showPassword ? 'Hide passwords' : 'Show passwords'}</Text>
-          </Pressable>
           {evaluation ? (
             <View testID="change-password-requirements" style={styles.requirements}>
               {REQUIREMENTS.map((requirement) => (
@@ -243,15 +213,6 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     marginBottom: 8,
     textAlign: 'center',
-  },
-  input: {
-    height: 48,
-    borderWidth: 1,
-    borderColor: 'gray',
-    borderRadius: 5,
-    paddingLeft: 7,
-    fontSize: 18,
-    marginBottom: 8,
   },
   textButton: {
     alignSelf: 'flex-end',

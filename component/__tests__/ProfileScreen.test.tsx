@@ -861,14 +861,13 @@ describe('ProfileScreen - Rendering Tests', () => {
     await waitFor(() => {
       expect(screen.getByTestId('change-password-modal')).toBeTruthy();
     });
-    fireEvent.changeText(screen.getByTestId('current-password-input'), 'Correct Horse 1!');
     fireEvent.changeText(screen.getByTestId('new-password-input'), 'New Password 2!');
     fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'New Password 2!');
     await act(async () => {
       fireEvent.press(screen.getByTestId('change-password-submit-button'));
     });
     await waitFor(() => {
-      expect(mockChangeMasterPassword).toHaveBeenCalledWith('Correct Horse 1!', 'New Password 2!');
+      expect(mockChangeMasterPassword).toHaveBeenCalledWith('New Password 2!');
       expect(screen.queryByTestId('change-password-modal')).toBeNull();
       expect(screen.getByTestId('password-change-status')).toHaveTextContent(
         'Master password changed.'
@@ -887,7 +886,6 @@ describe('ProfileScreen - Rendering Tests', () => {
     await waitFor(() => {
       expect(screen.getByTestId('change-password-modal')).toBeTruthy();
     });
-    fireEvent.changeText(screen.getByTestId('current-password-input'), 'Correct Horse 1!');
     fireEvent.changeText(screen.getByTestId('new-password-input'), 'New Password 2!');
     fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'New Password 2!');
     await act(async () => {
@@ -907,10 +905,7 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
   });
 
-  it('disables change-password submit for a weak or mismatched new password and shows a wrong-current error', async () => {
-    mockChangeMasterPassword.mockRejectedValue(
-      new Error('The current master password is incorrect.')
-    );
+  it('shows and hides each password field in the change-password modal independently', async () => {
     renderProfileScreen({ user: mockUser });
 
     await act(async () => {
@@ -919,7 +914,23 @@ describe('ProfileScreen - Rendering Tests', () => {
     await waitFor(() => {
       expect(screen.getByTestId('change-password-modal')).toBeTruthy();
     });
-    fireEvent.changeText(screen.getByTestId('current-password-input'), 'wrong horse');
+    expect(screen.queryByTestId('current-password-input')).toBeNull();
+    expect(screen.getByTestId('new-password-input').props.secureTextEntry).toBe(true);
+    fireEvent.press(screen.getByTestId('new-password-input-visibility-toggle'));
+    expect(screen.getByTestId('new-password-input').props.secureTextEntry).toBe(false);
+    expect(screen.queryByTestId('toggle-password-visibility')).toBeNull();
+  });
+
+  it('disables change-password submit for a weak or mismatched new password and shows a change error', async () => {
+    mockChangeMasterPassword.mockRejectedValue(new Error('The vault could not be unlocked.'));
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-modal')).toBeTruthy();
+    });
     fireEvent.changeText(screen.getByTestId('new-password-input'), 'weak');
     fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'weak');
     expect(screen.getByTestId('change-password-submit-button')).toBeDisabled();
@@ -936,7 +947,7 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
     await waitFor(() => {
       expect(screen.getByTestId('change-password-error')).toHaveTextContent(
-        'The current master password is incorrect.'
+        'The vault could not be unlocked.'
       );
     });
     expect(screen.getByTestId('change-password-modal')).toBeTruthy();

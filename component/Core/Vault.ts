@@ -901,22 +901,29 @@ async function saveProfileWithNewPassword(
 }
 
 /**
- * Changes the master password from an unlocked vault, after
- * verifying the current password against the stored verifier.
- * A wrong current password or a new password that fails the
- * creation policy leaves the stored profile untouched. When a
- * recovery key was set up, it is re-issued and the display form
- * is returned; the previous recovery key stops working. The
- * Vault Key itself is unchanged, so biometric and remembered
- * copies keep working.
+ * Changes the master password from an unlocked vault, using the
+ * Vault Key the caller already holds. No current password is
+ * asked for: holding the in-memory Vault Key — reachable only
+ * after unlocking with the password, biometrics, or a recovery
+ * key — is the authorization, so a user who forgot the old
+ * password can still set a new one from an unlocked vault. A new
+ * password that fails the creation policy leaves the stored
+ * profile untouched. When a recovery key was set up, it is
+ * re-issued and the display form is returned; the previous
+ * recovery key stops working. The Vault Key itself is unchanged
+ * and is never wiped by this function, so biometric and
+ * remembered copies keep working.
  */
 export async function changeMasterPassword(
-  currentPassword: string,
+  vaultKey: Uint8Array,
   newPassword: string,
   userId: string,
   store: VaultProfileStore,
   deps: VaultDeps = {}
 ): Promise<{ profile: VaultProfile; recoveryKeyDisplay: string | null }> {
+  if (vaultKey.length !== VAULT_KEY_LENGTH) {
+    throw new VaultUnlockError('The vault must be unlocked to change the master password.');
+  }
   if (!evaluateMasterPassword(newPassword).isValid) {
     throw new VaultUnlockError(MASTER_PASSWORD_POLICY_MESSAGE);
   }
@@ -924,59 +931,14 @@ export async function changeMasterPassword(
   if (!profile) {
     throw new VaultUnlockError('Set up the vault with a master password first.');
   }
-  if (!profile.wrappedVaultKey || !profile.wrappedVaultKeyNonce) {
-    throw new VaultUnlockError('This vault profile is incomplete and cannot be unlocked.');
-  }
-  if (profile.kdf.kdf !== 'pbkdf2-hmac-sha256' || profile.kdf.version !== 1) {
-    throw new VaultUnlockError('This vault profile version is not supported.');
-  }
-  // One derivation proves the current password (verifier) and
-  // unwraps the Vault Key; both the derived key and the unwrapped
-  // copy are wiped here, never returned.
-  let currentMasterKey: Uint8Array;
-  try {
-    currentMasterKey = await deriveMasterKey(currentPassword, base64ToBytes(profile.kdf.salt), {
-      iterations: profile.kdf.iterations,
-      dkLen: profile.kdf.dkLen,
-    });
-  } catch (error) {
-    if (error instanceof VaultCryptoError) {
-      throw new VaultUnlockError('The vault could not be unlocked.');
-    }
-    throw error;
-  }
-  try {
-    if (!verifierMatches(currentMasterKey, profile.verifier)) {
-      throw new VaultUnlockError('The current master password is incorrect.');
-    }
-    let vaultKey: Uint8Array;
-    try {
-      vaultKey = unwrapKey(
-        { ciphertext: profile.wrappedVaultKey, nonce: profile.wrappedVaultKeyNonce },
-        currentMasterKey,
-        VAULT_KEY_WRAP_AAD
-      );
-    } catch (error) {
-      if (error instanceof VaultCryptoError) {
-        throw new VaultUnlockError('The vault could not be unlocked.');
-      }
-      throw error;
-    }
-    try {
-      return await saveProfileWithNewPassword(
-        vaultKey,
-        newPassword,
-        profile,
-        store,
-        deps,
-        profile.recoveryWrappedKey !== undefined
-      );
-    } finally {
-      zeroBytes(vaultKey);
-    }
-  } finally {
-    zeroBytes(currentMasterKey);
-  }
+  return saveProfileWithNewPassword(
+    vaultKey,
+    newPassword,
+    profile,
+    store,
+    deps,
+    profile.recoveryWrappedKey !== undefined
+  );
 }
 
 /**

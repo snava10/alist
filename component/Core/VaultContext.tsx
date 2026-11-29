@@ -76,7 +76,7 @@ export type VaultContextValue = {
   /** Sets up (or re-issues) a recovery key for the unlocked vault. Returns the key to show once. */
   enableRecoveryKey: () => Promise<string>;
   /** Changes the master password of the unlocked vault. Returns the re-issued recovery key to show once, or null. */
-  changeMasterPassword: (currentPassword: string, newPassword: string) => Promise<string | null>;
+  changeMasterPassword: (newPassword: string) => Promise<string | null>;
   /** Counts-only report from the last one-time legacy migration run, if any. */
   migrationReport: MigrationReport | null;
   /**
@@ -690,21 +690,16 @@ export function VaultProvider({
   }, [store, userId, vaultDeps]);
 
   const handleChangeMasterPassword = useCallback(
-    async (currentPassword: string, newPassword: string): Promise<string | null> => {
+    async (newPassword: string): Promise<string | null> => {
       const key = vaultKeyRef.current;
       if (!key) {
         throw new VaultUnlockError('The vault must be unlocked to change the master password.');
       }
-      const result = await changeMasterPassword(
-        currentPassword,
-        newPassword,
-        userId,
-        store,
-        vaultDeps
-      );
+      const result = await changeMasterPassword(key, newPassword, userId, store, vaultDeps);
       setRecoveryEnabled(result.recoveryKeyDisplay !== null);
-      // The current password was just typed, so renew the
-      // remembered copy exactly as a password unlock would.
+      // The unlocked session is the authorization for the change,
+      // so renew the remembered copy exactly as a password unlock
+      // would.
       await rememberUnlockedVault(key);
       await refreshBiometricAvailable();
       return result.recoveryKeyDisplay;
