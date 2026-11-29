@@ -3,8 +3,9 @@ import { render, fireEvent } from '@testing-library/react-native';
 import ConfirmationModal from '../ConfirmationModal';
 
 jest.mock('../Core/GlobalStyles', () => ({
-  modalViewCentered: {},
-  modalView: {},
+  drawerBackdrop: {},
+  drawerSheet: {},
+  drawerHandle: {},
   button: {
     primary: { main: {} },
     error: { main: {} },
@@ -43,6 +44,18 @@ describe('ConfirmationModal', () => {
   it('hides modal when visible prop is false', () => {
     const { queryByText } = render(<ConfirmationModal {...defaultProps} visible={false} />);
     expect(queryByText('Are you sure you want to proceed?')).toBeFalsy();
+  });
+
+  it('renders as a bottom drawer with a drag handle', () => {
+    const { getByTestId } = render(<ConfirmationModal {...defaultProps} />);
+    expect(getByTestId('bottom-drawer-handle')).toBeTruthy();
+    expect(getByTestId('bottom-drawer-sheet')).toBeTruthy();
+  });
+
+  it('dismisses on backdrop tap', () => {
+    const { getByTestId } = render(<ConfirmationModal {...defaultProps} />);
+    fireEvent.press(getByTestId('bottom-drawer-backdrop'));
+    expect(mockHideFn).toHaveBeenCalledTimes(1);
   });
 
   it('displays custom message', () => {

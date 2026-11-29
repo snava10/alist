@@ -109,6 +109,17 @@ export type VaultProfile = {
   /** Base64 nonce for the remembered-wrapped vault key, when present. */
   rememberedWrapNonce?: string | undefined;
   /**
+   * Base64 wrapped vault key for recovery-key unlock, when a
+   * recovery key has been set up. Only the wrapped copy is stored:
+   * the recovery key itself is shown once at setup, is never
+   * stored, logged, or sent anywhere, and must be kept by the user.
+   * Changing the master password, or re-issuing the recovery key,
+   * replaces this copy, so the previous recovery key stops working.
+   */
+  recoveryWrappedKey?: string | undefined;
+  /** Base64 nonce for the recovery-wrapped vault key, when present. */
+  recoveryWrapNonce?: string | undefined;
+  /**
    * Epoch milliseconds after which the remembered copy must no
    * longer restore the vault silently. Set 30 days ahead whenever
    * the copy is stored on a master-password unlock; a copy without

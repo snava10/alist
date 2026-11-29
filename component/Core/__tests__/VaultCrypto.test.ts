@@ -4,7 +4,9 @@ import { utf8ToBytes } from '@noble/hashes/utils.js';
 import {
   base64ToBytes,
   bytesToBase64,
+  bytesToCrockfordBase32,
   computeVerifier,
+  crockfordBase32ToBytes,
   decryptVaultItem,
   DEFAULT_KDF_ITERATIONS,
   deriveMasterKey,
@@ -308,5 +310,52 @@ describe('VaultCrypto byte helpers and ids', () => {
       ids.add(id);
     }
     expect(ids.size).toBe(200);
+  });
+});
+
+describe('VaultCrypto Crockford base32 encoding', () => {
+  it('encodes hand-computed vectors', () => {
+    expect(bytesToCrockfordBase32(new Uint8Array([0x00]))).toBe('00');
+    expect(bytesToCrockfordBase32(new Uint8Array([0xff]))).toBe('ZW');
+    expect(bytesToCrockfordBase32(new Uint8Array([0x41]))).toBe('84');
+    expect(bytesToCrockfordBase32(utf8ToBytes('foo'))).toBe('CSQPY');
+    expect(bytesToCrockfordBase32(new Uint8Array(0))).toBe('');
+  });
+
+  it('round-trips random bytes at every length', () => {
+    for (let length = 1; length <= 40; length += 1) {
+      const bytes = randomBytes(length);
+      expect(crockfordBase32ToBytes(bytesToCrockfordBase32(bytes))).toEqual(bytes);
+    }
+    const key = randomBytes(32);
+    const encoded = bytesToCrockfordBase32(key);
+    expect(encoded).toHaveLength(52);
+    expect(encoded).toMatch(/^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{52}$/);
+    expect(crockfordBase32ToBytes(encoded)).toEqual(key);
+  });
+
+  it('decodes lowercase input and the I/L/O confusion aliases', () => {
+    expect(crockfordBase32ToBytes('csqpy')).toEqual(utf8ToBytes('foo'));
+    expect(crockfordBase32ToBytes('CSQPY')).toEqual(utf8ToBytes('foo'));
+    // 'O' decodes as zero, like the '0' in the zero-byte encoding.
+    expect(crockfordBase32ToBytes('OO')).toEqual(new Uint8Array([0x00]));
+    // 'I' decodes as 1 in a live-bit position, like '1'.
+    expect(crockfordBase32ToBytes('I0')).toEqual(crockfordBase32ToBytes('10'));
+    // The same characters in the padding bits are still rejected:
+    // '11' is not a canonical encoding of any byte.
+    expect(() => crockfordBase32ToBytes('I1')).toThrow(VaultCryptoError);
+  });
+
+  it('rejects invalid encodings', () => {
+    expect(() => crockfordBase32ToBytes('')).toThrow(VaultCryptoError);
+    expect(() => crockfordBase32ToBytes('CSQP*')).toThrow(VaultCryptoError);
+    expect(() => crockfordBase32ToBytes('CSQPU')).toThrow(VaultCryptoError);
+    expect(() => crockfordBase32ToBytes('CSQP=')).toThrow(VaultCryptoError);
+    // A 52-character recovery encoding ends on a single live bit:
+    // a final character encoding unused bits is malformed.
+    const valid = bytesToCrockfordBase32(randomBytes(32));
+    const badTail = `${valid.slice(0, 51)}1`;
+    expect(badTail).toHaveLength(52);
+    expect(() => crockfordBase32ToBytes(badTail)).toThrow(VaultCryptoError);
   });
 });

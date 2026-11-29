@@ -61,6 +61,7 @@ service cloud.firestore {
           'wrappedVaultKey', 'wrappedVaultKeyNonce',
           'biometricEnabled', 'biometricWrappedKey', 'biometricWrapNonce',
           'rememberedWrappedKey', 'rememberedWrapNonce', 'rememberedExpiresAt',
+          'recoveryWrappedKey', 'recoveryWrapNonce',
         ])
         && isNonEmptyString(data.userId)
         && data.schemaVersion == 1
@@ -74,8 +75,11 @@ service cloud.firestore {
         && optionalNonEmptyString(data, 'rememberedWrappedKey')
         && optionalNonEmptyString(data, 'rememberedWrapNonce')
         && optionalNonNegativeInt(data, 'rememberedExpiresAt')
+        && optionalNonEmptyString(data, 'recoveryWrappedKey')
+        && optionalNonEmptyString(data, 'recoveryWrapNonce')
         && data.keys().hasAny(['wrappedVaultKey']) == data.keys().hasAny(['wrappedVaultKeyNonce'])
         && data.keys().hasAny(['rememberedWrappedKey']) == data.keys().hasAny(['rememberedWrapNonce'])
+        && data.keys().hasAny(['recoveryWrappedKey']) == data.keys().hasAny(['recoveryWrapNonce'])
         && (!data.biometricEnabled
           || data.keys().hasAll(['biometricWrappedKey', 'biometricWrapNonce']));
     }

@@ -21,8 +21,11 @@ import {
   VaultDeps,
   VaultProfileStore,
   VaultUnlockError,
+  changeMasterPassword,
   disableBiometrics,
   enableBiometrics,
+  enableRecoveryKey,
+  resetMasterPasswordAfterRecovery,
   revokeRememberedUnlock,
   enableRememberedUnlock,
   evaluateMasterPassword,
@@ -31,6 +34,7 @@ import {
   lockVaultKey,
   unlockWithBiometrics,
   unlockWithPassword,
+  unlockWithRecoveryKey,
   unlockWithRememberedKey,
 } from './Vault';
 
@@ -46,6 +50,33 @@ export type VaultContextValue = {
   needsSetup: boolean | null;
   /** True when biometric unlock is set up and the device can prompt for it. */
   biometricAvailable: boolean;
+  /** True when a recovery key is set up for this vault. */
+  recoveryEnabled: boolean;
+  /**
+   * True after a recovery-key unlock, until a new master password is
+   * set and its recovery key is acknowledged. The vault stays locked
+   * and its items stay hidden throughout; only the password form may
+   * proceed, never biometrics or the remembered restore.
+   */
+  needsPasswordReset: boolean;
+  /**
+   * The one-time recovery-key display after a password reset. Shown
+   * until acknowledged; the vault stays locked until then, so the
+   * key cannot be lost by navigating away.
+   */
+  recoveryKeyDisplay: string | null;
+  /** Unlocks with the recovery key and moves to the compulsory new-password state. */
+  unlockWithRecoveryKey: (recoveryKey: string) => Promise<boolean>;
+  /** Sets the new master password after a recovery-key unlock. Returns false and reports an error on failure. */
+  completePasswordReset: (newPassword: string) => Promise<boolean>;
+  /** Abandons a recovery-key unlock: wipes the pending key and returns to the password form. */
+  cancelPasswordReset: () => void;
+  /** Confirms the new recovery key was saved and unlocks the vault. Does nothing before a reset completes. */
+  acknowledgeRecoveryKey: () => void;
+  /** Sets up (or re-issues) a recovery key for the unlocked vault. Returns the key to show once. */
+  enableRecoveryKey: () => Promise<string>;
+  /** Changes the master password of the unlocked vault. Returns the re-issued recovery key to show once, or null. */
+  changeMasterPassword: (currentPassword: string, newPassword: string) => Promise<string | null>;
   /** Counts-only report from the last one-time legacy migration run, if any. */
   migrationReport: MigrationReport | null;
   /**
@@ -153,9 +184,16 @@ export function VaultProvider({
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [recoveryEnabled, setRecoveryEnabled] = useState(false);
+  const [needsPasswordReset, setNeedsPasswordReset] = useState(false);
+  const [recoveryKeyDisplay, setRecoveryKeyDisplay] = useState<string | null>(null);
   const [migrationReport, setMigrationReport] = useState<MigrationReport | null>(null);
 
   const vaultKeyRef = useRef<Uint8Array | null>(null);
+  // Vault Key unwrapped by the recovery key, held only until a new
+  // master password is set (complete) or the reset is cancelled.
+  // Never exposed as vaultKey and never used to decrypt items.
+  const pendingVaultKeyRef = useRef<Uint8Array | null>(null);
   const lockedRef = useRef(true);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const migrationStartedRef = useRef(false);
@@ -194,6 +232,11 @@ export function VaultProvider({
   // the import waiting on its result could never complete.
   const lockSuspendedRef = useRef(false);
 
+  const wipePendingRecoveryKey = useCallback(() => {
+    lockVaultKey(pendingVaultKeyRef.current);
+    pendingVaultKeyRef.current = null;
+  }, []);
+
   const lock = useCallback(() => {
     if (lockSuspendedRef.current) {
       return;
@@ -215,12 +258,15 @@ export function VaultProvider({
     clearTimer();
     lockVaultKey(vaultKeyRef.current);
     vaultKeyRef.current = null;
+    wipePendingRecoveryKey();
     setVaultKey(null);
     setLocked(true);
     lockedRef.current = true;
     setUnlockError(null);
+    setNeedsPasswordReset(false);
+    setRecoveryKeyDisplay(null);
     migrationStartedRef.current = false;
-  }, [clearTimer, store, userId, vaultDeps]);
+  }, [clearTimer, store, userId, vaultDeps, wipePendingRecoveryKey]);
 
   /**
    * Stores (or renews) the remembered copy for the current key,
@@ -318,8 +364,9 @@ export function VaultProvider({
       clearTimer();
       lockVaultKey(vaultKeyRef.current);
       vaultKeyRef.current = null;
+      wipePendingRecoveryKey();
     },
-    [clearTimer]
+    [clearTimer, wipePendingRecoveryKey]
   );
 
   // Auto-lock on background/inactive when the switch is on. With
@@ -390,6 +437,7 @@ export function VaultProvider({
         return;
       }
       setNeedsSetup(profileFailed ? null : profile === null);
+      setRecoveryEnabled(profile?.recoveryWrappedKey !== undefined);
       isBiometricUnlockAvailable(userId, store, vaultDeps)
         .then((available) => {
           if (!cancelled) {
@@ -463,6 +511,11 @@ export function VaultProvider({
         setLocked(false);
         lockedRef.current = false;
         setNeedsSetup(false);
+        // A password unlock supersedes any pending recovery: the
+        // pending key is no longer needed.
+        wipePendingRecoveryKey();
+        setNeedsPasswordReset(false);
+        setRecoveryKeyDisplay(null);
         await rememberUnlockedVault(result.vaultKey);
         // The password may have renewed an expired remembered copy,
         // which unblocks biometrics; refresh so the switch and any
@@ -479,7 +532,15 @@ export function VaultProvider({
         setUnlocking(false);
       }
     },
-    [store, userId, vaultDeps, runMigrationOnce, rememberUnlockedVault, refreshBiometricAvailable]
+    [
+      store,
+      userId,
+      vaultDeps,
+      runMigrationOnce,
+      rememberUnlockedVault,
+      refreshBiometricAvailable,
+      wipePendingRecoveryKey,
+    ]
   );
 
   const handleUnlockWithBiometrics = useCallback(async (): Promise<boolean> => {
@@ -492,6 +553,9 @@ export function VaultProvider({
       setLocked(false);
       lockedRef.current = false;
       setNeedsSetup(false);
+      wipePendingRecoveryKey();
+      setNeedsPasswordReset(false);
+      setRecoveryKeyDisplay(null);
       // Deliberately no remembered renewal here: the 30-day expiry
       // is anchored to the last master-password entry. This handler
       // cannot run while the copy is expired at all, because the
@@ -525,6 +589,129 @@ export function VaultProvider({
     setBiometricAvailable(false);
   }, [store, userId, vaultDeps]);
 
+  // Recovery unlock: the Vault Key goes only to the pending ref.
+  // The vault stays locked and nothing decrypts until a new master
+  // password is set and its recovery key is acknowledged.
+  const handleUnlockWithRecoveryKey = useCallback(
+    async (recoveryKey: string): Promise<boolean> => {
+      setUnlocking(true);
+      setUnlockError(null);
+      try {
+        const result = await unlockWithRecoveryKey(recoveryKey, userId, store, vaultDeps);
+        wipePendingRecoveryKey();
+        pendingVaultKeyRef.current = result.vaultKey;
+        setNeedsSetup(false);
+        setNeedsPasswordReset(true);
+        return true;
+      } catch (error) {
+        setUnlockError(
+          error instanceof VaultUnlockError ? error.message : 'Unlock failed. Please try again.'
+        );
+        return false;
+      } finally {
+        setUnlocking(false);
+      }
+    },
+    [store, userId, vaultDeps, wipePendingRecoveryKey]
+  );
+
+  const handleCompletePasswordReset = useCallback(
+    async (newPassword: string): Promise<boolean> => {
+      const pendingKey = pendingVaultKeyRef.current;
+      if (!pendingKey) {
+        setUnlockError('Enter your recovery key first.');
+        return false;
+      }
+      setUnlocking(true);
+      setUnlockError(null);
+      try {
+        const result = await resetMasterPasswordAfterRecovery(
+          pendingKey,
+          newPassword,
+          userId,
+          store,
+          vaultDeps
+        );
+        setRecoveryKeyDisplay(result.recoveryKeyDisplay);
+        setRecoveryEnabled(true);
+        setNeedsSetup(false);
+        return true;
+      } catch (error) {
+        setUnlockError(
+          error instanceof VaultUnlockError ? error.message : 'Unlock failed. Please try again.'
+        );
+        return false;
+      } finally {
+        setUnlocking(false);
+      }
+    },
+    [store, userId, vaultDeps]
+  );
+
+  const handleCancelPasswordReset = useCallback(() => {
+    wipePendingRecoveryKey();
+    setNeedsPasswordReset(false);
+    setUnlockError(null);
+  }, [wipePendingRecoveryKey]);
+
+  const handleAcknowledgeRecoveryKey = useCallback(() => {
+    const key = pendingVaultKeyRef.current;
+    if (!key || !recoveryKeyDisplay) {
+      return;
+    }
+    pendingVaultKeyRef.current = null;
+    vaultKeyRef.current = key;
+    setVaultKey(key);
+    setLocked(false);
+    lockedRef.current = false;
+    setNeedsSetup(false);
+    setNeedsPasswordReset(false);
+    setRecoveryKeyDisplay(null);
+    setUnlockError(null);
+    // The new password is a password entry, so the remembered copy
+    // is renewed (when auto-lock is off) and the expired marker it
+    // replaces clears; only then is biometric availability
+    // refreshed, so it reflects the renewed profile.
+    void (async () => {
+      await rememberUnlockedVault(key);
+      await refreshBiometricAvailable();
+    })();
+    runMigrationOnce(key);
+  }, [recoveryKeyDisplay, rememberUnlockedVault, refreshBiometricAvailable, runMigrationOnce]);
+
+  const handleEnableRecoveryKey = useCallback(async (): Promise<string> => {
+    const key = vaultKeyRef.current;
+    if (!key) {
+      throw new VaultUnlockError('The vault must be unlocked to set up a recovery key.');
+    }
+    const result = await enableRecoveryKey(key, userId, store, vaultDeps);
+    setRecoveryEnabled(true);
+    return result.recoveryKeyDisplay;
+  }, [store, userId, vaultDeps]);
+
+  const handleChangeMasterPassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<string | null> => {
+      const key = vaultKeyRef.current;
+      if (!key) {
+        throw new VaultUnlockError('The vault must be unlocked to change the master password.');
+      }
+      const result = await changeMasterPassword(
+        currentPassword,
+        newPassword,
+        userId,
+        store,
+        vaultDeps
+      );
+      setRecoveryEnabled(result.recoveryKeyDisplay !== null);
+      // The current password was just typed, so renew the
+      // remembered copy exactly as a password unlock would.
+      await rememberUnlockedVault(key);
+      await refreshBiometricAvailable();
+      return result.recoveryKeyDisplay;
+    },
+    [store, userId, vaultDeps, rememberUnlockedVault, refreshBiometricAvailable]
+  );
+
   const value = useMemo<VaultContextValue>(
     () => ({
       userId,
@@ -534,14 +721,23 @@ export function VaultProvider({
       unlockError,
       needsSetup,
       biometricAvailable,
+      recoveryEnabled,
+      needsPasswordReset,
+      recoveryKeyDisplay,
       migrationReport,
       autoLockEnabled,
       setAutoLockEnabled: handleSetAutoLockEnabled,
       unlockWithPassword: handleUnlockWithPassword,
       evaluateMasterPassword,
       unlockWithBiometrics: handleUnlockWithBiometrics,
+      unlockWithRecoveryKey: handleUnlockWithRecoveryKey,
+      completePasswordReset: handleCompletePasswordReset,
+      cancelPasswordReset: handleCancelPasswordReset,
+      acknowledgeRecoveryKey: handleAcknowledgeRecoveryKey,
       enableBiometrics: handleEnableBiometrics,
       disableBiometrics: handleDisableBiometrics,
+      enableRecoveryKey: handleEnableRecoveryKey,
+      changeMasterPassword: handleChangeMasterPassword,
       lock,
       noteActivity,
       suspendAutoLock,
@@ -554,13 +750,22 @@ export function VaultProvider({
       unlockError,
       needsSetup,
       biometricAvailable,
+      recoveryEnabled,
+      needsPasswordReset,
+      recoveryKeyDisplay,
       migrationReport,
       autoLockEnabled,
       handleSetAutoLockEnabled,
       handleUnlockWithPassword,
       handleUnlockWithBiometrics,
+      handleUnlockWithRecoveryKey,
+      handleCompletePasswordReset,
+      handleCancelPasswordReset,
+      handleAcknowledgeRecoveryKey,
       handleEnableBiometrics,
       handleDisableBiometrics,
+      handleEnableRecoveryKey,
+      handleChangeMasterPassword,
       lock,
       noteActivity,
       suspendAutoLock,

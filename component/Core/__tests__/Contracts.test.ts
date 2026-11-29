@@ -339,6 +339,31 @@ describe('Firestore Contracts', () => {
       );
     });
 
+    it('accepts a profile with a recovery wrapped key pair', () => {
+      expect(() =>
+        validateVaultProfile({
+          ...validProfile,
+          recoveryWrappedKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          recoveryWrapNonce: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        })
+      ).not.toThrow();
+    });
+
+    it('rejects a recovery wrapped key without its nonce, and vice versa', () => {
+      expect(() =>
+        validateVaultProfile({
+          ...validProfile,
+          recoveryWrappedKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+        })
+      ).toThrow(ZodError);
+      expect(() =>
+        validateVaultProfile({
+          ...validProfile,
+          recoveryWrapNonce: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        })
+      ).toThrow(ZodError);
+    });
+
     it('rejects a remembered wrapped key without its nonce, and vice versa', () => {
       expect(() =>
         validateVaultProfile({

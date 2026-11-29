@@ -11,9 +11,12 @@ import {
   SecureStoreAdapter,
   VaultProfileStore,
   enableBiometrics,
+  enableRecoveryKey,
   enableRememberedUnlock,
+  formatRecoveryKey,
   unlockWithPassword,
 } from '../Vault';
+import { randomBytes, VAULT_KEY_LENGTH } from '../VaultCrypto';
 import { AutoLockPreferenceStore } from '../VaultContext';
 
 let captured: VaultContextValue | null = null;
@@ -1057,5 +1060,304 @@ describe('VaultProvider', () => {
         warn.mockRestore();
       }
     });
+  });
+});
+
+describe('VaultProvider recovery', () => {
+  const NEW_PASSWORD = 'New Password 2!';
+  const noopMigration = jest.fn(async () => ({
+    legacyTotal: 0,
+    migrated: 0,
+    quarantined: 0,
+    pending: 0,
+    quarantinedItems: [],
+  }));
+
+  beforeEach(() => {
+    captured = null;
+    noopMigration.mockClear();
+  });
+
+  async function setUpRecovery(store: VaultProfileStore): Promise<{
+    display: string;
+    vaultKey: Uint8Array;
+  }> {
+    const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+    const { recoveryKeyDisplay } = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    return { display: recoveryKeyDisplay, vaultKey: unlocked.vaultKey };
+  }
+
+  it('loads recovery availability from the profile on mount', async () => {
+    const { store } = makeStore();
+    const first = render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+    await waitFor(() => expect(captured?.recoveryEnabled).toBe(false));
+    first.unmount();
+
+    await setUpRecovery(store);
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+    await waitFor(() => expect(captured?.recoveryEnabled).toBe(true));
+  });
+
+  it('recovers with the recovery key, resets the password, and unlocks only after acknowledgement', async () => {
+    const { store } = makeStore();
+    const { display, vaultKey } = await setUpRecovery(store);
+    const keyCopy = new Uint8Array(vaultKey);
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+
+    let ok = false;
+    await act(async () => {
+      ok = await captured!.unlockWithRecoveryKey(display);
+    });
+    expect(ok).toBe(true);
+    expect(captured?.needsPasswordReset).toBe(true);
+    expect(captured?.locked).toBe(true);
+    expect(captured?.vaultKey).toBeNull();
+    expect(captured?.recoveryKeyDisplay).toBeNull();
+
+    // A second recovery attempt with the same key keeps the reset
+    // state and does not unlock.
+    await act(async () => {
+      ok = await captured!.unlockWithRecoveryKey(display);
+    });
+    expect(ok).toBe(true);
+    expect(captured?.locked).toBe(true);
+
+    await act(async () => {
+      ok = await captured!.completePasswordReset(NEW_PASSWORD);
+    });
+    expect(ok).toBe(true);
+    expect(captured?.locked).toBe(true);
+    expect(captured?.needsPasswordReset).toBe(true);
+    const newDisplay = captured?.recoveryKeyDisplay;
+    expect(newDisplay).toBeDefined();
+    expect(newDisplay).not.toBe(display);
+
+    act(() => {
+      captured!.acknowledgeRecoveryKey();
+    });
+    expect(captured?.locked).toBe(false);
+    expect(captured?.needsPasswordReset).toBe(false);
+    expect(captured?.recoveryKeyDisplay).toBeNull();
+    expect(captured?.vaultKey).toEqual(keyCopy);
+    await waitFor(() => expect(noopMigration).toHaveBeenCalledTimes(1));
+
+    // The new password unlocks a fresh provider; the old one does not.
+    act(() => {
+      captured!.lock();
+    });
+    await act(async () => {
+      ok = await captured!.unlockWithPassword(NEW_PASSWORD);
+    });
+    expect(ok).toBe(true);
+    act(() => {
+      captured!.lock();
+    });
+    await act(async () => {
+      ok = await captured!.unlockWithPassword(TEST_PASSWORD);
+    });
+    expect(ok).toBe(false);
+    expect(captured?.locked).toBe(true);
+
+    // The re-issued recovery key works for another recovery.
+    await act(async () => {
+      ok = await captured!.unlockWithRecoveryKey(newDisplay as string);
+    });
+    expect(ok).toBe(true);
+    expect(captured?.needsPasswordReset).toBe(true);
+  });
+
+  it('fails closed on a wrong recovery key and never prompts biometrics', async () => {
+    const { store } = makeStore();
+    await setUpRecovery(store);
+    const biometric: BiometricAdapter = {
+      hasHardware: async () => true,
+      isEnrolled: async () => true,
+      authenticate: jest.fn(async () => true),
+    };
+    render(
+      <VaultProvider
+        userId="u1"
+        store={store}
+        vaultDeps={{ ...DEPS, biometric }}
+        migrationRunner={noopMigration}
+      >
+        <Probe />
+      </VaultProvider>
+    );
+    const wrongDisplay = formatRecoveryKey(randomBytes(VAULT_KEY_LENGTH));
+    let ok = true;
+    await act(async () => {
+      ok = await captured!.unlockWithRecoveryKey(wrongDisplay);
+    });
+    expect(ok).toBe(false);
+    expect(captured?.needsPasswordReset).toBe(false);
+    expect(captured?.locked).toBe(true);
+    expect(captured?.vaultKey).toBeNull();
+    expect(captured?.unlockError).toMatch(/recovery key/i);
+    expect(biometric.authenticate).not.toHaveBeenCalled();
+  });
+
+  it('refuses to complete a password reset without a recovery unlock, and cancelling wipes the pending key', async () => {
+    const { store } = makeStore();
+    const { display } = await setUpRecovery(store);
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+    let ok = true;
+    await act(async () => {
+      ok = await captured!.completePasswordReset(NEW_PASSWORD);
+    });
+    expect(ok).toBe(false);
+    expect(captured?.locked).toBe(true);
+
+    await act(async () => {
+      ok = await captured!.unlockWithRecoveryKey(display);
+    });
+    expect(ok).toBe(true);
+    act(() => {
+      captured!.cancelPasswordReset();
+    });
+    expect(captured?.needsPasswordReset).toBe(false);
+    await act(async () => {
+      ok = await captured!.completePasswordReset(NEW_PASSWORD);
+    });
+    expect(ok).toBe(false);
+    expect(captured?.locked).toBe(true);
+    expect(captured?.vaultKey).toBeNull();
+  });
+
+  it('changes the master password through the provider and re-issues recovery', async () => {
+    const { store, profiles } = makeStore();
+    const { display } = await setUpRecovery(store);
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+    await act(async () => {
+      await captured!.unlockWithPassword(TEST_PASSWORD);
+    });
+    expect(captured?.recoveryEnabled).toBe(true);
+
+    let thrown: unknown;
+    await act(async () => {
+      try {
+        await captured!.changeMasterPassword('wrong horse', NEW_PASSWORD);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expect(thrown).toMatchObject({ message: expect.stringMatching(/incorrect/) });
+    expect(profiles.get('u1')?.recoveryWrappedKey).toBeDefined();
+
+    let newDisplay: string | null = null;
+    await act(async () => {
+      newDisplay = await captured!.changeMasterPassword(TEST_PASSWORD, NEW_PASSWORD);
+    });
+    expect(newDisplay).toBeDefined();
+    expect(newDisplay).not.toBe(display);
+
+    // The provider still holds the same Vault Key, so it stays
+    // unlocked; a fresh provider proves the swap.
+    expect(captured?.locked).toBe(false);
+    void newDisplay;
+  });
+
+  it('proves a changed password in a fresh provider', async () => {
+    const { store } = makeStore();
+    await setUpRecovery(store);
+    const first = render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+    await act(async () => {
+      await captured!.unlockWithPassword(TEST_PASSWORD);
+    });
+    await act(async () => {
+      await captured!.changeMasterPassword(TEST_PASSWORD, NEW_PASSWORD);
+    });
+    first.unmount();
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+    let ok = false;
+    await act(async () => {
+      ok = await captured!.unlockWithPassword(NEW_PASSWORD);
+    });
+    expect(ok).toBe(true);
+    act(() => {
+      captured!.lock();
+    });
+    await act(async () => {
+      ok = await captured!.unlockWithPassword(TEST_PASSWORD);
+    });
+    expect(ok).toBe(false);
+  });
+
+  it('enables a recovery key through the provider and reports it', async () => {
+    const { store, profiles } = makeStore();
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+    await act(async () => {
+      await captured!.unlockWithPassword(TEST_PASSWORD);
+    });
+    expect(captured?.recoveryEnabled).toBe(false);
+    let display = '';
+    await act(async () => {
+      display = await captured!.enableRecoveryKey();
+    });
+    expect(display).toMatch(
+      /^([0-9ABCDEFGHJKMNPQRSTVWXYZ]{4}-){12}[0-9ABCDEFGHJKMNPQRSTVWXYZ]{4}$/
+    );
+    expect(profiles.get('u1')?.recoveryWrappedKey).toBeDefined();
+    expect(captured?.recoveryEnabled).toBe(true);
+  });
+
+  it('throws when enabling a recovery key or changing the password while locked', async () => {
+    const { store } = makeStore();
+    await setUpRecovery(store);
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} migrationRunner={noopMigration}>
+        <Probe />
+      </VaultProvider>
+    );
+    let thrown: unknown;
+    await act(async () => {
+      try {
+        await captured!.enableRecoveryKey();
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expect(thrown).toMatchObject({ message: expect.stringMatching(/must be unlocked/) });
+    thrown = undefined;
+    await act(async () => {
+      try {
+        await captured!.changeMasterPassword(TEST_PASSWORD, NEW_PASSWORD);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expect(thrown).toMatchObject({ message: expect.stringMatching(/must be unlocked/) });
   });
 });

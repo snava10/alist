@@ -10,18 +10,24 @@ import {
   SecureStoreAdapter,
   VaultProfileStore,
   VaultUnlockError,
+  changeMasterPassword,
   deleteRememberedWrappingKey,
   disableBiometrics,
   disableRememberedUnlock,
   enableBiometrics,
+  enableRecoveryKey,
   enableRememberedUnlock,
   evaluateMasterPassword,
+  formatRecoveryKey,
   hasExpiredRememberedUnlock,
   isBiometricUnlockAvailable,
   lockVaultKey,
+  parseRecoveryKey,
+  resetMasterPasswordAfterRecovery,
   revokeRememberedUnlock,
   unlockWithBiometrics,
   unlockWithPassword,
+  unlockWithRecoveryKey,
   unlockWithRememberedKey,
 } from '../Vault';
 import {
@@ -739,6 +745,223 @@ describe('remembered unlock', () => {
     ).rejects.toThrow('store unavailable');
     expect(map.has(REMEMBERED_WRAPPING_KEY_ALIAS)).toBe(false);
     expect(profiles.get('u1')?.rememberedWrappedKey).toBeUndefined();
+  });
+});
+
+describe('recovery key', () => {
+  const NEW_PASSWORD = 'New Password 2!';
+
+  function makeSecureStore() {
+    const map = new Map<string, string>();
+    const adapter: SecureStoreAdapter = {
+      getItem: async (key: string) => map.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        map.set(key, value);
+      },
+      deleteItem: async (key: string) => {
+        map.delete(key);
+      },
+    };
+    return { adapter, map };
+  }
+
+  function makeBiometric(): BiometricAdapter & { authenticate: jest.Mock } {
+    const adapter: BiometricAdapter = {
+      hasHardware: async () => true,
+      isEnrolled: async () => true,
+      authenticate: jest.fn(async () => true),
+    };
+    return adapter as BiometricAdapter & { authenticate: jest.Mock };
+  }
+
+  it('formats a recovery key as 13 groups of 4 characters and parses it back', async () => {
+    const { store } = makeStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const { recoveryKeyDisplay } = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    expect(recoveryKeyDisplay).toMatch(
+      /^([0-9ABCDEFGHJKMNPQRSTVWXYZ]{4}-){12}[0-9ABCDEFGHJKMNPQRSTVWXYZ]{4}$/
+    );
+    const parsed = parseRecoveryKey(recoveryKeyDisplay);
+    expect(parsed).toHaveLength(VAULT_KEY_LENGTH);
+    expect(parseRecoveryKey(recoveryKeyDisplay.toLowerCase().replaceAll('-', ' '))).toEqual(parsed);
+  });
+
+  it('unlocks with the recovery key and returns the same Vault Key', async () => {
+    const { store, profiles } = makeStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const { recoveryKeyDisplay } = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    expect(profiles.get('u1')?.recoveryWrappedKey).toBeDefined();
+    expect(profiles.get('u1')?.recoveryWrapNonce).toBeDefined();
+    const result = await unlockWithRecoveryKey(recoveryKeyDisplay, 'u1', store, DEPS);
+    expect(result.vaultKey).toEqual(unlocked.vaultKey);
+    expect(result.isNewProfile).toBe(false);
+  });
+
+  it('rejects recovery unlock without setup, with a malformed key, and after re-issue', async () => {
+    const { store } = makeStore();
+    await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const unusedDisplay = formatRecoveryKey(randomBytes(VAULT_KEY_LENGTH));
+    await expect(unlockWithRecoveryKey(unusedDisplay, 'u1', store, DEPS)).rejects.toThrow(
+      /not set up/
+    );
+    await expect(unlockWithRecoveryKey('not a recovery key', 'u1', store, DEPS)).rejects.toThrow(
+      /recovery key/i
+    );
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const first = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    const second = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    expect(second.recoveryKeyDisplay).not.toBe(first.recoveryKeyDisplay);
+    await expect(
+      unlockWithRecoveryKey(first.recoveryKeyDisplay, 'u1', store, DEPS)
+    ).rejects.toThrow(/could not verify|incorrect/i);
+    const renewed = await unlockWithRecoveryKey(second.recoveryKeyDisplay, 'u1', store, DEPS);
+    expect(renewed.vaultKey).toEqual(unlocked.vaultKey);
+  });
+
+  it('rejects a tampered recovery wrapped copy', async () => {
+    const { store, profiles } = makeStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const { recoveryKeyDisplay } = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    const profile = profiles.get('u1') as VaultProfile;
+    const ciphertext = profile.recoveryWrappedKey ?? '';
+    const tampered = (ciphertext[0] === 'A' ? 'B' : 'A') + ciphertext.slice(1);
+    profiles.set('u1', { ...profile, recoveryWrappedKey: tampered });
+    await expect(unlockWithRecoveryKey(recoveryKeyDisplay, 'u1', store, DEPS)).rejects.toThrow(
+      /could not be verified/
+    );
+  });
+
+  it('unlocks with the recovery key even when the remembered copy has expired', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter } = makeSecureStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const { recoveryKeyDisplay } = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    const profile = profiles.get('u1') as VaultProfile;
+    profiles.set('u1', { ...profile, rememberedExpiresAt: 1 });
+    const result = await unlockWithRecoveryKey(recoveryKeyDisplay, 'u1', store, DEPS);
+    expect(result.vaultKey).toEqual(unlocked.vaultKey);
+  });
+
+  it('changes the master password, re-issues recovery, and preserves biometrics and remembered unlock', async () => {
+    const { store, profiles } = makeStore();
+    const { adapter, map } = makeSecureStore();
+    const biometric = makeBiometric();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    await enableBiometrics(unlocked.vaultKey, 'u1', store, {
+      secureStore: adapter,
+      biometric,
+    });
+    await enableRememberedUnlock(unlocked.vaultKey, 'u1', store, { secureStore: adapter });
+    const firstRecovery = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    const before = profiles.get('u1') as VaultProfile;
+    const rememberedBefore = {
+      key: before.rememberedWrappedKey,
+      nonce: before.rememberedWrapNonce,
+    };
+    const biometricBefore = {
+      key: before.biometricWrappedKey,
+      nonce: before.biometricWrapNonce,
+    };
+
+    await expect(
+      changeMasterPassword('wrong horse', NEW_PASSWORD, 'u1', store, DEPS)
+    ).rejects.toThrow(/incorrect/);
+    expect(profiles.get('u1')).toEqual(before);
+    await expect(changeMasterPassword(PASSWORD, 'weak', 'u1', store, DEPS)).rejects.toThrow(
+      /at least 8 characters/
+    );
+
+    const changed = await changeMasterPassword(PASSWORD, NEW_PASSWORD, 'u1', store, DEPS);
+    expect(changed.recoveryKeyDisplay).toBeDefined();
+    expect(changed.recoveryKeyDisplay).not.toBe(firstRecovery.recoveryKeyDisplay);
+    const after = profiles.get('u1') as VaultProfile;
+    expect(after.kdf.salt).not.toBe(before.kdf.salt);
+    expect(after.verifier).not.toBe(before.verifier);
+    expect(after.rememberedWrappedKey).toBe(rememberedBefore.key);
+    expect(after.rememberedWrapNonce).toBe(rememberedBefore.nonce);
+    expect(after.biometricWrappedKey).toBe(biometricBefore.key);
+    expect(after.biometricWrapNonce).toBe(biometricBefore.nonce);
+
+    await expect(unlockWithPassword(PASSWORD, 'u1', store, DEPS)).rejects.toThrow(/incorrect/);
+    const reopened = await unlockWithPassword(NEW_PASSWORD, 'u1', store, DEPS);
+    expect(reopened.vaultKey).toEqual(unlocked.vaultKey);
+    await expect(
+      unlockWithRecoveryKey(firstRecovery.recoveryKeyDisplay, 'u1', store, DEPS)
+    ).rejects.toThrow(/could not verify|incorrect/i);
+    const recovered = await unlockWithRecoveryKey(
+      changed.recoveryKeyDisplay as string,
+      'u1',
+      store,
+      DEPS
+    );
+    expect(recovered.vaultKey).toEqual(unlocked.vaultKey);
+    const viaBiometrics = await unlockWithBiometrics('u1', store, {
+      secureStore: adapter,
+      biometric,
+    });
+    expect(viaBiometrics.vaultKey).toEqual(unlocked.vaultKey);
+    expect(map.has(BIOMETRIC_WRAPPING_KEY_ALIAS)).toBe(true);
+  });
+
+  it('changes the master password without a recovery key and adds none', async () => {
+    const { store, profiles } = makeStore();
+    await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const changed = await changeMasterPassword(PASSWORD, NEW_PASSWORD, 'u1', store, DEPS);
+    expect(changed.recoveryKeyDisplay).toBeNull();
+    expect(profiles.get('u1')?.recoveryWrappedKey).toBeUndefined();
+    const reopened = await unlockWithPassword(NEW_PASSWORD, 'u1', store, DEPS);
+    expect(reopened.vaultKey).toHaveLength(VAULT_KEY_LENGTH);
+  });
+
+  it('resets the password with a recovery key and retires the old password and old recovery key', async () => {
+    const { store } = makeStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const firstRecovery = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    const recovered = await unlockWithRecoveryKey(
+      firstRecovery.recoveryKeyDisplay,
+      'u1',
+      store,
+      DEPS
+    );
+    const reset = await resetMasterPasswordAfterRecovery(
+      recovered.vaultKey,
+      NEW_PASSWORD,
+      'u1',
+      store,
+      DEPS
+    );
+    expect(reset.recoveryKeyDisplay).toBeDefined();
+    expect(reset.recoveryKeyDisplay).not.toBe(firstRecovery.recoveryKeyDisplay);
+    await expect(unlockWithPassword(PASSWORD, 'u1', store, DEPS)).rejects.toThrow(/incorrect/);
+    const reopened = await unlockWithPassword(NEW_PASSWORD, 'u1', store, DEPS);
+    expect(reopened.vaultKey).toEqual(unlocked.vaultKey);
+    await expect(
+      unlockWithRecoveryKey(firstRecovery.recoveryKeyDisplay, 'u1', store, DEPS)
+    ).rejects.toThrow(/could not verify|incorrect/i);
+    const recoveredAgain = await unlockWithRecoveryKey(
+      reset.recoveryKeyDisplay as string,
+      'u1',
+      store,
+      DEPS
+    );
+    expect(recoveredAgain.vaultKey).toEqual(unlocked.vaultKey);
+  });
+
+  it('rejects a weak new password and a short vault key on recovery reset without changing the profile', async () => {
+    const { store, profiles } = makeStore();
+    const unlocked = await unlockWithPassword(PASSWORD, 'u1', store, DEPS);
+    const recovery = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    const before = profiles.get('u1');
+    await expect(
+      resetMasterPasswordAfterRecovery(unlocked.vaultKey, 'weak', 'u1', store, DEPS)
+    ).rejects.toThrow(/at least 8 characters/);
+    expect(profiles.get('u1')).toEqual(before);
+    await expect(
+      resetMasterPasswordAfterRecovery(randomBytes(16), NEW_PASSWORD, 'u1', store, DEPS)
+    ).rejects.toThrow(/must be unlocked/);
+    expect(profiles.get('u1')).toEqual(before);
+    expect(recovery.recoveryKeyDisplay).toBeDefined();
   });
 });
 

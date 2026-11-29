@@ -260,6 +260,22 @@ describe('Firestore rules', () => {
       );
     });
 
+    it('allows a recovery wrapped key pair and denies one without its nonce', async () => {
+      const alice = testEnv.authenticatedContext('alice');
+      await assertSucceeds(
+        setDoc(
+          doc(alice.firestore(), 'VaultProfiles', 'alice'),
+          validVaultProfile({ recoveryWrappedKey: BASE64, recoveryWrapNonce: NONCE })
+        )
+      );
+      await assertFails(
+        setDoc(
+          doc(alice.firestore(), 'VaultProfiles', 'alice'),
+          validVaultProfile({ recoveryWrappedKey: BASE64 })
+        )
+      );
+    });
+
     it('allows a remembered wrapped key pair and denies one without its nonce', async () => {
       const alice = testEnv.authenticatedContext('alice');
       await assertSucceeds(

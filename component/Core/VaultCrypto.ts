@@ -102,6 +102,73 @@ export function zeroBytes(bytes: Uint8Array | null | undefined): void {
   }
 }
 
+/**
+ * Crockford base32 alphabet, without the characters that are easily
+ * confused when a user types a key from paper: I, L, O, and U are
+ * excluded. This is an encoding only — never encryption — used so a
+ * 256-bit recovery key can be written down and typed back. Decoding
+ * accepts lowercase input and the I/L/O aliases (I and L read as 1,
+ * O reads as 0), as in the Crockford specification.
+ */
+const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+const CROCKFORD_VALUES = new Map<string, number>(
+  [...CROCKFORD_ALPHABET].map((char, index) => [char, index] as [string, number])
+);
+CROCKFORD_VALUES.set('I', 1);
+CROCKFORD_VALUES.set('L', 1);
+CROCKFORD_VALUES.set('O', 0);
+
+/** Encodes bytes as Crockford base32, without padding or separators. */
+export function bytesToCrockfordBase32(bytes: Uint8Array): string {
+  let result = '';
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      result += CROCKFORD_ALPHABET[(buffer >> bits) & 31];
+    }
+  }
+  if (bits > 0) {
+    result += CROCKFORD_ALPHABET[(buffer << (5 - bits)) & 31];
+  }
+  return result;
+}
+
+/**
+ * Decodes Crockford base32 to bytes. Rejects empty input, characters
+ * outside the alphabet, and encodings whose unused trailing bits are
+ * not zero, so a mistyped key fails closed instead of decoding to
+ * a different key.
+ */
+export function crockfordBase32ToBytes(value: string): Uint8Array {
+  if (value.length === 0) {
+    throw new VaultCryptoError('Crockford base32 input must not be empty');
+  }
+  const bytes: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const rawChar of value.toUpperCase()) {
+    const digit = CROCKFORD_VALUES.get(rawChar);
+    if (digit === undefined) {
+      throw new VaultCryptoError('Crockford base32 input has an invalid character');
+    }
+    buffer = (buffer << 5) | digit;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+    }
+  }
+  if (bits > 0 && (buffer & ((1 << bits) - 1)) !== 0) {
+    throw new VaultCryptoError('Crockford base32 input has non-zero trailing bits');
+  }
+  return new Uint8Array(bytes);
+}
+
 /** Length-and-content comparison that does not short-circuit on the first difference. */
 export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) {

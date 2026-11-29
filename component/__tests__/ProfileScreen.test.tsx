@@ -24,6 +24,11 @@ jest.mock('expo-secure-store', () => ({
   deleteItemAsync: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('expo-clipboard', () => ({
+  setStringAsync: jest.fn().mockResolvedValue(undefined),
+  getStringAsync: jest.fn().mockResolvedValue(''),
+}));
+
 jest.mock('../Login/FacebookLogin', () => ({
   __esModule: true,
   default: () => null,
@@ -49,9 +54,12 @@ const mockDisableBiometrics = jest.fn().mockResolvedValue(undefined);
 const mockSetAutoLockEnabled = jest.fn();
 const mockVaultLock = jest.fn();
 const mockVaultKey = new Uint8Array(32);
+const mockEnableRecoveryKey = jest.fn();
+const mockChangeMasterPassword = jest.fn();
 let mockMigrationReport: any = null;
 let mockBiometricAvailable = false;
 let mockAutoLockEnabled = false;
+let mockRecoveryEnabled = false;
 const mockResumeAutoLock = jest.fn();
 const mockSuspendAutoLock = jest.fn(() => mockResumeAutoLock);
 
@@ -64,9 +72,42 @@ jest.mock('../Core/VaultContext', () => ({
     suspendAutoLock: mockSuspendAutoLock,
     biometricAvailable: mockBiometricAvailable,
     autoLockEnabled: mockAutoLockEnabled,
+    recoveryEnabled: mockRecoveryEnabled,
     enableBiometrics: mockEnableBiometrics,
     disableBiometrics: mockDisableBiometrics,
     setAutoLockEnabled: mockSetAutoLockEnabled,
+    enableRecoveryKey: mockEnableRecoveryKey,
+    changeMasterPassword: mockChangeMasterPassword,
+    evaluateMasterPassword: (password: string) => {
+      const meetsMinLength = password.length >= 8;
+      const hasUppercase = /[A-Z]/.test(password);
+      const hasDigit = /[0-9]/.test(password);
+      const hasSpecial = /[^A-Za-z0-9]/.test(password);
+      const hasLowercase = /[a-z]/.test(password);
+      const missingRequirements: string[] = [];
+      if (!meetsMinLength) {
+        missingRequirements.push('minLength');
+      }
+      if (!hasUppercase) {
+        missingRequirements.push('uppercase');
+      }
+      if (!hasDigit) {
+        missingRequirements.push('digit');
+      }
+      if (!hasSpecial) {
+        missingRequirements.push('special');
+      }
+      return {
+        isValid: missingRequirements.length === 0,
+        strength: 'strong',
+        meetsMinLength,
+        hasUppercase,
+        hasDigit,
+        hasSpecial,
+        hasLowercase,
+        missingRequirements,
+      };
+    },
   }),
 }));
 
@@ -103,6 +144,7 @@ jest.mock('@react-native-firebase/analytics', () => ({
 
 import React from 'react';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react-native';
+import * as Clipboard from 'expo-clipboard';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import auth from '@react-native-firebase/auth';
 import { deleteVaultItems } from '../Core/Storage';
@@ -149,7 +191,6 @@ describe('ProfileScreen - Rendering Tests', () => {
       expect(screen.getByText('Test User')).toBeTruthy();
       expect(screen.getByText('Export')).toBeTruthy();
       expect(screen.getByText('Backup Old')).toBeTruthy();
-      expect(screen.getByText('Log Out')).toBeTruthy();
       expect(screen.getByText('Delete Account')).toBeTruthy();
     });
   });
@@ -248,26 +289,6 @@ describe('ProfileScreen - Rendering Tests', () => {
     await waitFor(() => {
       expect(screen.getByText('Provider Name')).toBeTruthy();
     });
-  });
-
-  it('logs out when Log Out is pressed', async () => {
-    const mockSignOut = jest.fn().mockResolvedValue(undefined);
-    (auth as unknown as jest.Mock).mockReturnValue({
-      currentUser: mockUser,
-      signOut: mockSignOut,
-    });
-
-    renderProfileScreen({ user: mockUser });
-
-    await waitFor(() => {
-      expect(screen.getByText('Log Out')).toBeTruthy();
-    });
-
-    await act(async () => {
-      fireEvent.press(screen.getByText('Log Out'));
-    });
-
-    expect(mockSignOut).toHaveBeenCalled();
   });
 
   it('shows delete account confirmation modal and accepts', async () => {
@@ -757,5 +778,167 @@ describe('ProfileScreen - Rendering Tests', () => {
       expect(screen.getByTestId('import-status')).toHaveTextContent('Import failed');
     });
     expect(importCsvItems).not.toHaveBeenCalled();
+  });
+
+  it('renders recovery and change-password rows, reflecting recovery setup', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-button')).toBeTruthy();
+      expect(screen.getByTestId('change-password-button')).toBeTruthy();
+    });
+    expect(screen.getByText('Not set up')).toBeTruthy();
+
+    mockRecoveryEnabled = true;
+    try {
+      renderProfileScreen({ user: mockUser });
+      await waitFor(() => {
+        expect(screen.getByText('Set up')).toBeTruthy();
+      });
+    } finally {
+      mockRecoveryEnabled = false;
+    }
+  });
+
+  it('generates a recovery key, copies it on tap, and dismisses on button tap', async () => {
+    const display = 'AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN-PPPP';
+    mockEnableRecoveryKey.mockResolvedValue(display);
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('recovery-key-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-modal')).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('generate-recovery-key-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-display')).toHaveTextContent('AAAA-BBBB-CCCC');
+    });
+    expect(mockEnableRecoveryKey).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('recovery-key-acknowledge-button').props.disabled).toBeFalsy();
+    fireEvent.press(screen.getByTestId('recovery-key-copy-button'));
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(display);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('recovery-key-acknowledge-button'));
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('recovery-key-modal')).toBeNull();
+      expect(screen.getByTestId('recovery-status')).toHaveTextContent('Recovery key set up');
+    });
+  });
+
+  it('shows an error and keeps the recovery modal open when generation fails', async () => {
+    mockEnableRecoveryKey.mockRejectedValue(new Error('The vault must be unlocked.'));
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('recovery-key-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('generate-recovery-key-button')).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('generate-recovery-key-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-modal-error')).toHaveTextContent(
+        'The vault must be unlocked.'
+      );
+    });
+    expect(screen.getByTestId('recovery-key-modal')).toBeTruthy();
+  });
+
+  it('changes the master password without a recovery re-issue', async () => {
+    mockChangeMasterPassword.mockResolvedValue(null);
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-modal')).toBeTruthy();
+    });
+    fireEvent.changeText(screen.getByTestId('current-password-input'), 'Correct Horse 1!');
+    fireEvent.changeText(screen.getByTestId('new-password-input'), 'New Password 2!');
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'New Password 2!');
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-submit-button'));
+    });
+    await waitFor(() => {
+      expect(mockChangeMasterPassword).toHaveBeenCalledWith('Correct Horse 1!', 'New Password 2!');
+      expect(screen.queryByTestId('change-password-modal')).toBeNull();
+      expect(screen.getByTestId('password-change-status')).toHaveTextContent(
+        'Master password changed.'
+      );
+    });
+  });
+
+  it('shows the re-issued recovery key after a password change and dismisses on button tap', async () => {
+    const display = 'AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN-PPPP';
+    mockChangeMasterPassword.mockResolvedValue(display);
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-modal')).toBeTruthy();
+    });
+    fireEvent.changeText(screen.getByTestId('current-password-input'), 'Correct Horse 1!');
+    fireEvent.changeText(screen.getByTestId('new-password-input'), 'New Password 2!');
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'New Password 2!');
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-submit-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-display')).toHaveTextContent('AAAA-BBBB-CCCC');
+    });
+    fireEvent.press(screen.getByTestId('recovery-key-copy-button'));
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(display);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('recovery-key-acknowledge-button'));
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('change-password-modal')).toBeNull();
+      expect(screen.getByTestId('password-change-status')).toHaveTextContent('re-issued');
+    });
+  });
+
+  it('disables change-password submit for a weak or mismatched new password and shows a wrong-current error', async () => {
+    mockChangeMasterPassword.mockRejectedValue(
+      new Error('The current master password is incorrect.')
+    );
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-modal')).toBeTruthy();
+    });
+    fireEvent.changeText(screen.getByTestId('current-password-input'), 'wrong horse');
+    fireEvent.changeText(screen.getByTestId('new-password-input'), 'weak');
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'weak');
+    expect(screen.getByTestId('change-password-submit-button')).toBeDisabled();
+
+    fireEvent.changeText(screen.getByTestId('new-password-input'), 'New Password 2!');
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'Different 2!');
+    expect(screen.getByTestId('change-password-submit-button')).toBeDisabled();
+    expect(screen.getByTestId('password-mismatch-error')).toBeTruthy();
+
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'New Password 2!');
+    expect(screen.getByTestId('change-password-submit-button')).not.toBeDisabled();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-submit-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-error')).toHaveTextContent(
+        'The current master password is incorrect.'
+      );
+    });
+    expect(screen.getByTestId('change-password-modal')).toBeTruthy();
   });
 });

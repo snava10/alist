@@ -1,9 +1,11 @@
 jest.mock('expo-clipboard', () => ({
   setStringAsync: jest.fn().mockResolvedValue(undefined),
+  getStringAsync: jest.fn().mockResolvedValue(''),
 }));
 
 import React from 'react';
 import { Text } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react-native';
 import LockScreen from '../LockScreen';
 import { VaultProvider, useVaultContext } from '../Core/VaultContext';
@@ -13,8 +15,11 @@ import {
   VaultDeps,
   VaultProfileStore,
   enableBiometrics,
+  enableRecoveryKey,
+  formatRecoveryKey,
   unlockWithPassword,
 } from '../Core/Vault';
+import { randomBytes, VAULT_KEY_LENGTH } from '../Core/VaultCrypto';
 import { VaultProfile } from '../Core/DataModel';
 
 const DEPS = { kdfIterations: 100 };
@@ -228,6 +233,140 @@ describe('LockScreen', () => {
     expect(screen.getByTestId('password-strength-label')).toHaveTextContent('Strength: Fair');
     fireEvent.changeText(screen.getByTestId('master-password-input'), 'Correct Horse 1!');
     expect(screen.getByTestId('password-strength-label')).toHaveTextContent('Strength: Strong');
+  });
+
+  it('recovers with the recovery key, sets a new password, copies the new key, and unlocks on dismiss', async () => {
+    const { store } = makeStore();
+    const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+    const { recoveryKeyDisplay } = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    renderLockScreen(store);
+    await waitFor(() => {
+      expect(screen.getByText('Unlock your vault')).toBeTruthy();
+    });
+
+    fireEvent.press(screen.getByTestId('forgot-password-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-input')).toBeTruthy();
+    });
+    fireEvent.changeText(screen.getByTestId('recovery-key-input'), recoveryKeyDisplay);
+    fireEvent.press(screen.getByTestId('recovery-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByText('Set a new master password')).toBeTruthy();
+    });
+
+    const newPassword = 'New Password 2!';
+    fireEvent.changeText(screen.getByTestId('master-password-input'), newPassword);
+    fireEvent.changeText(screen.getByTestId('confirm-master-password-input'), newPassword);
+    fireEvent.press(screen.getByTestId('unlock-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-display')).toBeTruthy();
+    });
+    const displayed = screen.getByTestId('recovery-key-display');
+    const keyText = Array.isArray(displayed.props.children)
+      ? displayed.props.children.join('')
+      : String(displayed.props.children);
+    expect(keyText).toMatch(
+      /^([0-9ABCDEFGHJKMNPQRSTVWXYZ]{4}-){12}[0-9ABCDEFGHJKMNPQRSTVWXYZ]{4}$/
+    );
+    expect(keyText).not.toBe(recoveryKeyDisplay);
+    expect(screen.getByTestId('vault-status')).toHaveTextContent('locked');
+
+    fireEvent.press(screen.getByTestId('recovery-key-copy-button'));
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(keyText);
+    const acknowledgeButton = screen.getByTestId('recovery-key-acknowledge-button');
+    expect(acknowledgeButton.props.disabled).toBeFalsy();
+    fireEvent.press(acknowledgeButton);
+    await waitFor(() => {
+      expect(screen.getByTestId('vault-status')).toHaveTextContent('unlocked');
+    });
+  });
+
+  it('stays locked and shows an error on a wrong recovery key', async () => {
+    const { store } = makeStore();
+    const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+    await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    renderLockScreen(store);
+    await waitFor(() => {
+      expect(screen.getByText('Unlock your vault')).toBeTruthy();
+    });
+    fireEvent.press(screen.getByTestId('forgot-password-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-input')).toBeTruthy();
+    });
+    const wrongDisplay = formatRecoveryKey(randomBytes(VAULT_KEY_LENGTH));
+    fireEvent.changeText(screen.getByTestId('recovery-key-input'), wrongDisplay);
+    fireEvent.press(screen.getByTestId('recovery-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('lock-error')).toHaveTextContent(/recovery key/i);
+    });
+    expect(screen.getByTestId('vault-status')).toHaveTextContent('locked');
+    expect(screen.queryByText('Set a new master password')).toBeNull();
+  });
+
+  it('returns to the password form when recovery is cancelled', async () => {
+    const { store } = makeStore();
+    const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+    await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    renderLockScreen(store);
+    await waitFor(() => {
+      expect(screen.getByText('Unlock your vault')).toBeTruthy();
+    });
+    fireEvent.press(screen.getByTestId('forgot-password-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-input')).toBeTruthy();
+    });
+    fireEvent.press(screen.getByTestId('cancel-recovery-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('master-password-input')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('recovery-key-input')).toBeNull();
+    expect(screen.getByTestId('forgot-password-button')).toBeTruthy();
+  });
+
+  it('does not auto-prompt biometrics while a password reset is compulsory', async () => {
+    const { store } = makeStore();
+    const secureStore = makeSecureStore();
+    const failingThenSucceeding = makeBiometric({
+      authenticate: jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
+    });
+    const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+    await enableBiometrics(unlocked.vaultKey, 'u1', store, {
+      secureStore,
+      biometric: makeBiometric(),
+    });
+    const { recoveryKeyDisplay } = await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    renderLockScreen(store, { ...DEPS, secureStore, biometric: failingThenSucceeding });
+    // The first automatic prompt fails and falls back to the form.
+    await waitFor(() => {
+      expect(screen.getByTestId('lock-error')).toHaveTextContent(/biometric/i);
+    });
+    expect(failingThenSucceeding.authenticate).toHaveBeenCalledTimes(1);
+
+    fireEvent.press(screen.getByTestId('forgot-password-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-input')).toBeTruthy();
+    });
+    fireEvent.changeText(screen.getByTestId('recovery-key-input'), recoveryKeyDisplay);
+    fireEvent.press(screen.getByTestId('recovery-submit-button'));
+    await waitFor(() => {
+      expect(screen.getByText('Set a new master password')).toBeTruthy();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    // A second prompt here would succeed and unlock without the
+    // password ever being typed; the reset state must suppress it.
+    expect(failingThenSucceeding.authenticate).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('vault-status')).toHaveTextContent('locked');
+  });
+
+  it('mentions the recovery key in the warning when one is set up', async () => {
+    const { store } = makeStore();
+    const unlocked = await unlockWithPassword(TEST_PASSWORD, 'u1', store, DEPS);
+    await enableRecoveryKey(unlocked.vaultKey, 'u1', store, DEPS);
+    renderLockScreen(store);
+    await waitFor(() => {
+      expect(screen.getByText(/use your recovery key/)).toBeTruthy();
+    });
   });
 
   it('blocks creation when the confirmation does not match', async () => {

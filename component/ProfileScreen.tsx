@@ -4,6 +4,8 @@ import AuthenticationComponent from './Login/AuthenticationComponent';
 import { View, Text, Pressable, ScrollView, StyleSheet, Switch } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmationModal from './ConfirmationModal';
+import RecoveryKeyModal from './RecoveryKeyModal';
+import ChangePasswordModal from './ChangePasswordModal';
 import { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { deleteVaultItems } from './Core/Storage';
 import { useVaultContextOptional } from './Core/VaultContext';
@@ -25,6 +27,10 @@ export default function ProfileScreen({ route }: any) {
   const [exportStatus, setExportStatus] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [biometricStatus, setBiometricStatus] = useState('');
+  const [showRecoveryKeyModal, setShowRecoveryKeyModal] = useState(false);
+  const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
+  const [recoveryStatus, setRecoveryStatus] = useState('');
+  const [passwordChangeStatus, setPasswordChangeStatus] = useState('');
   const [showImportWarningModal, setShowImportWarningModal] = useState(false);
   const [showImportReportModal, setShowImportReportModal] = useState(false);
   const [importPreview, setImportPreview] = useState<CsvImportPreview | null>(null);
@@ -200,14 +206,45 @@ export default function ProfileScreen({ route }: any) {
                 toggleValue={vault.autoLockEnabled}
                 testID="auto-lock-toggle-button"
                 accessibilityLabel="Auto-lock"
+                showDivider
                 onToggle={(enabled) => {
                   vault.setAutoLockEnabled(enabled);
+                }}
+              />
+              <SettingsRow
+                label="Recovery key"
+                value={vault.recoveryEnabled ? 'Set up' : 'Not set up'}
+                testID="recovery-key-button"
+                accessibilityLabel="Recovery key"
+                showDivider
+                onPress={() => {
+                  setRecoveryStatus('');
+                  setShowRecoveryKeyModal(true);
+                }}
+              />
+              <SettingsRow
+                label="Change password"
+                testID="change-password-button"
+                accessibilityLabel="Change master password"
+                onPress={() => {
+                  setPasswordChangeStatus('');
+                  setShowChangePasswordModal(true);
                 }}
               />
             </View>
             {biometricStatus ? (
               <Text testID="biometric-status" style={styles.statusText}>
                 {biometricStatus}
+              </Text>
+            ) : null}
+            {recoveryStatus ? (
+              <Text testID="recovery-status" style={styles.statusText}>
+                {recoveryStatus}
+              </Text>
+            ) : null}
+            {passwordChangeStatus ? (
+              <Text testID="password-change-status" style={styles.statusText}>
+                {passwordChangeStatus}
               </Text>
             ) : null}
             <Text style={styles.sectionTitle}>Data</Text>
@@ -432,6 +469,40 @@ export default function ProfileScreen({ route }: any) {
           }}
           visible={showImportReportModal}
         ></ConfirmationModal>
+      ) : (
+        <></>
+      )}
+      {isLoggedIn && showRecoveryKeyModal ? (
+        <RecoveryKeyModal
+          visible={showRecoveryKeyModal}
+          onClose={() => {
+            setShowRecoveryKeyModal(false);
+          }}
+          onDone={() => {
+            setShowRecoveryKeyModal(false);
+            setRecoveryStatus(
+              'Recovery key set up. Save it somewhere safe — it will not be shown again.'
+            );
+          }}
+        />
+      ) : (
+        <></>
+      )}
+      {isLoggedIn && showChangePasswordModal ? (
+        <ChangePasswordModal
+          visible={showChangePasswordModal}
+          onClose={() => {
+            setShowChangePasswordModal(false);
+          }}
+          onChanged={(recoveryKeyDisplay) => {
+            setShowChangePasswordModal(false);
+            setPasswordChangeStatus(
+              recoveryKeyDisplay !== null
+                ? 'Master password changed. Your recovery key was re-issued — save the new one.'
+                : 'Master password changed.'
+            );
+          }}
+        />
       ) : (
         <></>
       )}

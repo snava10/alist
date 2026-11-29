@@ -102,6 +102,8 @@ export const VaultProfileContract = z
     biometricWrapNonce: base64Field('biometricWrapNonce').optional(),
     rememberedWrappedKey: base64Field('rememberedWrappedKey').optional(),
     rememberedWrapNonce: base64Field('rememberedWrapNonce').optional(),
+    recoveryWrappedKey: base64Field('recoveryWrappedKey').optional(),
+    recoveryWrapNonce: base64Field('recoveryWrapNonce').optional(),
     // Optional on purpose: a remembered copy written before expiry
     // existed has no field, and rejecting it here would make the
     // whole profile unreadable. The unlock path treats a missing
@@ -136,6 +138,15 @@ export const VaultProfileContract = z
         code: z.ZodIssueCode.custom,
         path: ['rememberedWrapNonce'],
         message: 'rememberedWrappedKey and rememberedWrapNonce must be present together',
+      });
+    }
+    const hasRecoveryKey = profile.recoveryWrappedKey !== undefined;
+    const hasRecoveryNonce = profile.recoveryWrapNonce !== undefined;
+    if (hasRecoveryKey !== hasRecoveryNonce) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['recoveryWrapNonce'],
+        message: 'recoveryWrappedKey and recoveryWrapNonce must be present together',
       });
     }
   });

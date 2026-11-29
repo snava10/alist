@@ -5,7 +5,9 @@ import { KdfParams, VaultProfile } from './DataModel';
 import {
   base64ToBytes,
   bytesToBase64,
+  bytesToCrockfordBase32,
   computeVerifier,
+  crockfordBase32ToBytes,
   DEFAULT_KDF_ITERATIONS,
   deriveMasterKey,
   equalBytes,
@@ -25,9 +27,9 @@ import {
  * plan §5.2). The Vault Key — never the master key — wraps per-item
  * keys, and only the Vault Key is held in memory by the vault provider.
  * The master key is wiped as soon as the vault key is unwrapped (or the
- * password is rejected), is never stored or logged, and there is no
- * recovery key or reset in this step: losing the master password means
- * the vault is unrecoverable.
+ * password is rejected), is never stored or logged, and losing both
+ * the master password and the recovery key means the vault is
+ * unrecoverable — by design, and the UI must say so.
  *
  * Biometric unlock reuses the same Vault Key through a wrapped copy:
  * biometrics never store the master password, and the SecureStore
@@ -56,6 +58,19 @@ import {
  * remembered restore while the persisted auto-lock preference is
  * on or the copy has expired. This module only stores, reads, and
  * removes the halves; it does not decide when they may be used.
+ *
+ * The recovery key is a third wrapped copy of the same Vault Key
+ * (transformation plan §5.5). It is a fresh 256-bit random key,
+ * shown to the user once in grouped Crockford base32 and never
+ * stored, logged, or sent anywhere: the profile holds only its
+ * wrapped copy. Entering it on any signed-in device unwraps the
+ * Vault Key, after which a new master password must be set; that
+ * reset replaces the recovery copy, so the used recovery key stops
+ * working. Changing the master password while unlocked likewise
+ * re-wraps the Vault Key under a new salt and re-issues the
+ * recovery key when one was set up. The Vault Key itself never
+ * rotates in either flow, so biometric and remembered copies,
+ * which wrap the same key, keep working.
  *
  * Firestore access is injected through VaultProfileStore so unlock
  * stays storage-agnostic and testable without Firebase. Biometric and
@@ -174,6 +189,43 @@ export const BIOMETRIC_KEY_WRAP_AAD = 'aguslist:biometric:v1';
 
 /** SecureStore entry holding only the biometric wrapping key, never the Vault Key. */
 export const BIOMETRIC_WRAPPING_KEY_ALIAS = 'agus_list_biometric_wrapping_key';
+
+/** AAD binding the recovery-wrapped Vault Key to its purpose. */
+export const RECOVERY_KEY_WRAP_AAD = 'aguslist:recovery:v1';
+
+/**
+ * Formats a 256-bit recovery key for display and writing down:
+ * Crockford base32 in 13 groups of 4 characters, separated by
+ * hyphens. The grouped form is display only; `parseRecoveryKey`
+ * accepts it with or without separators, in either case.
+ */
+export function formatRecoveryKey(recoveryKey: Uint8Array): string {
+  if (recoveryKey.length !== VAULT_KEY_LENGTH) {
+    throw new VaultUnlockError('A recovery key must be 32 bytes.');
+  }
+  const encoded = bytesToCrockfordBase32(recoveryKey);
+  return encoded.match(/.{1,4}/g)?.join('-') ?? '';
+}
+
+/**
+ * Parses a typed or pasted recovery key back to its 32 bytes.
+ * Separators and case are ignored; anything else that does not
+ * decode to exactly 32 bytes fails closed with a vault error, and
+ * never produces a different key.
+ */
+export function parseRecoveryKey(text: string): Uint8Array {
+  const cleaned = text.replace(/[\s-]/g, '').toUpperCase();
+  let bytes: Uint8Array;
+  try {
+    bytes = crockfordBase32ToBytes(cleaned);
+  } catch {
+    throw new VaultUnlockError('The recovery key is not valid. Check the key and try again.');
+  }
+  if (bytes.length !== VAULT_KEY_LENGTH) {
+    throw new VaultUnlockError('The recovery key is not valid. Check the key and try again.');
+  }
+  return bytes;
+}
 
 /** AAD binding the remembered-wrapped Vault Key to its purpose. */
 export const REMEMBERED_KEY_WRAP_AAD = 'aguslist:remembered:v1';
@@ -689,4 +741,279 @@ export async function isBiometricUnlockAvailable(
 /** Wipes key material in place. The vault provider calls this on every lock. */
 export function lockVaultKey(vaultKey: Uint8Array | null | undefined): void {
   zeroBytes(vaultKey);
+}
+
+// ── Recovery key + master-password change ─────────────────────────────────
+// The recovery key is a random key, never a password: it needs no KDF
+// and is used directly as a wrapping key under its own AAD. Changing
+// or resetting the master password derives a fresh master key under
+// a fresh salt and re-wraps the same Vault Key, so items, biometric
+// copies, and remembered copies keep working. The recovery copy is
+// always replaced in the same save, so the previous recovery key
+// stops working at the same moment the new password takes effect.
+
+export type RecoveryKeyResult = {
+  profile: VaultProfile;
+  /** Display form of the recovery key. Shown once; never stored or logged. */
+  recoveryKeyDisplay: string;
+};
+
+/**
+ * Sets up (or re-issues) a recovery key for an already-unlocked
+ * vault: a fresh random key wraps the Vault Key, the wrapped copy is
+ * stored in the profile, and the display form is returned for the
+ * caller to show exactly once. Re-issuing replaces the previous
+ * wrapped copy, so the previous recovery key stops working. The
+ * generated key bytes are wiped before returning; only the display
+ * string leaves this function.
+ */
+export async function enableRecoveryKey(
+  vaultKey: Uint8Array,
+  userId: string,
+  store: VaultProfileStore,
+  _deps: VaultDeps = {}
+): Promise<RecoveryKeyResult> {
+  if (vaultKey.length !== VAULT_KEY_LENGTH) {
+    throw new VaultUnlockError('The vault must be unlocked to set up a recovery key.');
+  }
+  const profile = await store.getVaultProfile(userId);
+  if (!profile) {
+    throw new VaultUnlockError('Set up the vault with a master password first.');
+  }
+  const recoveryKey = randomBytes(VAULT_KEY_LENGTH);
+  try {
+    const wrapped = wrapKey(vaultKey, recoveryKey, RECOVERY_KEY_WRAP_AAD);
+    const updated: VaultProfile = {
+      ...profile,
+      recoveryWrappedKey: wrapped.ciphertext,
+      recoveryWrapNonce: wrapped.nonce,
+    };
+    await store.saveVaultProfile(updated);
+    return { profile: updated, recoveryKeyDisplay: formatRecoveryKey(recoveryKey) };
+  } finally {
+    zeroBytes(recoveryKey);
+  }
+}
+
+/**
+ * Unlocks with the recovery key: Firebase sign-in (already done by
+ * the caller) plus the typed recovery key, on any device. The
+ * expired-remembered marker does not block this path — the
+ * recovery key is the way back in when the password is forgotten
+ * — but the caller must still set a new master password before
+ * the vault is usable, which replaces this recovery copy. Any
+ * failure (never set up, malformed key, authentication-tag
+ * failure) fails closed and wipes the parsed key before throwing.
+ */
+export async function unlockWithRecoveryKey(
+  recoveryKeyText: string,
+  userId: string,
+  store: VaultProfileStore,
+  _deps: VaultDeps = {}
+): Promise<UnlockResult> {
+  if (!userId) {
+    throw new VaultUnlockError('A signed-in user is required to unlock the vault.');
+  }
+  const recoveryKey = parseRecoveryKey(recoveryKeyText);
+  try {
+    const profile = await store.getVaultProfile(userId);
+    if (!profile || !profile.recoveryWrappedKey || !profile.recoveryWrapNonce) {
+      throw new VaultUnlockError('Recovery unlock is not set up for this vault.');
+    }
+    try {
+      const vaultKey = unwrapKey(
+        {
+          ciphertext: profile.recoveryWrappedKey,
+          nonce: profile.recoveryWrapNonce,
+        },
+        recoveryKey,
+        RECOVERY_KEY_WRAP_AAD
+      );
+      return { vaultKey, profile, isNewProfile: false };
+    } catch (error) {
+      if (error instanceof VaultCryptoError) {
+        throw new VaultUnlockError('The recovery key could not be verified. It may be incorrect.');
+      }
+      throw error;
+    }
+  } finally {
+    zeroBytes(recoveryKey);
+  }
+}
+
+const MASTER_PASSWORD_POLICY_MESSAGE =
+  'The master password must be at least 8 characters long and include a capital letter, a number, and a special character.';
+
+/**
+ * Re-wraps the Vault Key under a new master password: a fresh salt
+ * and KDF parameters, a fresh verifier, and a fresh password-wrapped
+ * copy. When `reissueRecoveryKey` is true, a fresh recovery key is
+ * generated and its wrapped copy replaces any previous one in the
+ * same save, and its display form is returned; otherwise the
+ * profile's recovery fields are left exactly as they were. The
+ * input Vault Key is never wiped by this helper: ownership stays
+ * with the caller.
+ */
+async function saveProfileWithNewPassword(
+  vaultKey: Uint8Array,
+  newPassword: string,
+  profile: VaultProfile,
+  store: VaultProfileStore,
+  deps: VaultDeps,
+  reissueRecoveryKey: boolean
+): Promise<{ profile: VaultProfile; recoveryKeyDisplay: string | null }> {
+  const salt = randomBytes(SALT_LENGTH);
+  const kdf: KdfParams = {
+    kdf: 'pbkdf2-hmac-sha256',
+    salt: bytesToBase64(salt),
+    iterations: deps.kdfIterations ?? DEFAULT_KDF_ITERATIONS,
+    dkLen: VAULT_KEY_LENGTH,
+    version: 1,
+  };
+  const masterKey = await deriveMasterKey(newPassword, salt, {
+    iterations: kdf.iterations,
+    dkLen: kdf.dkLen,
+  });
+  let recoveryKey: Uint8Array | null = null;
+  let recoveryKeyDisplay: string | null = null;
+  try {
+    const wrapped = wrapKey(vaultKey, masterKey, VAULT_KEY_WRAP_AAD);
+    const updated: VaultProfile = {
+      ...profile,
+      kdf,
+      verifier: computeVerifier(masterKey),
+      wrappedVaultKey: wrapped.ciphertext,
+      wrappedVaultKeyNonce: wrapped.nonce,
+    };
+    if (reissueRecoveryKey) {
+      recoveryKey = randomBytes(VAULT_KEY_LENGTH);
+      recoveryKeyDisplay = formatRecoveryKey(recoveryKey);
+      const recoveryWrapped = wrapKey(vaultKey, recoveryKey, RECOVERY_KEY_WRAP_AAD);
+      updated.recoveryWrappedKey = recoveryWrapped.ciphertext;
+      updated.recoveryWrapNonce = recoveryWrapped.nonce;
+    }
+    await store.saveVaultProfile(updated);
+    return { profile: updated, recoveryKeyDisplay };
+  } finally {
+    zeroBytes(masterKey);
+    zeroBytes(recoveryKey);
+  }
+}
+
+/**
+ * Changes the master password from an unlocked vault, after
+ * verifying the current password against the stored verifier.
+ * A wrong current password or a new password that fails the
+ * creation policy leaves the stored profile untouched. When a
+ * recovery key was set up, it is re-issued and the display form
+ * is returned; the previous recovery key stops working. The
+ * Vault Key itself is unchanged, so biometric and remembered
+ * copies keep working.
+ */
+export async function changeMasterPassword(
+  currentPassword: string,
+  newPassword: string,
+  userId: string,
+  store: VaultProfileStore,
+  deps: VaultDeps = {}
+): Promise<{ profile: VaultProfile; recoveryKeyDisplay: string | null }> {
+  if (!evaluateMasterPassword(newPassword).isValid) {
+    throw new VaultUnlockError(MASTER_PASSWORD_POLICY_MESSAGE);
+  }
+  const profile = await store.getVaultProfile(userId);
+  if (!profile) {
+    throw new VaultUnlockError('Set up the vault with a master password first.');
+  }
+  if (!profile.wrappedVaultKey || !profile.wrappedVaultKeyNonce) {
+    throw new VaultUnlockError('This vault profile is incomplete and cannot be unlocked.');
+  }
+  if (profile.kdf.kdf !== 'pbkdf2-hmac-sha256' || profile.kdf.version !== 1) {
+    throw new VaultUnlockError('This vault profile version is not supported.');
+  }
+  // One derivation proves the current password (verifier) and
+  // unwraps the Vault Key; both the derived key and the unwrapped
+  // copy are wiped here, never returned.
+  let currentMasterKey: Uint8Array;
+  try {
+    currentMasterKey = await deriveMasterKey(currentPassword, base64ToBytes(profile.kdf.salt), {
+      iterations: profile.kdf.iterations,
+      dkLen: profile.kdf.dkLen,
+    });
+  } catch (error) {
+    if (error instanceof VaultCryptoError) {
+      throw new VaultUnlockError('The vault could not be unlocked.');
+    }
+    throw error;
+  }
+  try {
+    if (!verifierMatches(currentMasterKey, profile.verifier)) {
+      throw new VaultUnlockError('The current master password is incorrect.');
+    }
+    let vaultKey: Uint8Array;
+    try {
+      vaultKey = unwrapKey(
+        { ciphertext: profile.wrappedVaultKey, nonce: profile.wrappedVaultKeyNonce },
+        currentMasterKey,
+        VAULT_KEY_WRAP_AAD
+      );
+    } catch (error) {
+      if (error instanceof VaultCryptoError) {
+        throw new VaultUnlockError('The vault could not be unlocked.');
+      }
+      throw error;
+    }
+    try {
+      return await saveProfileWithNewPassword(
+        vaultKey,
+        newPassword,
+        profile,
+        store,
+        deps,
+        profile.recoveryWrappedKey !== undefined
+      );
+    } finally {
+      zeroBytes(vaultKey);
+    }
+  } finally {
+    zeroBytes(currentMasterKey);
+  }
+}
+
+/**
+ * Sets a new master password after a recovery-key unlock, using the
+ * Vault Key the recovery key already unwrapped. The old password
+ * stops working and a fresh recovery key is always issued, so the
+ * recovery key just used stops working too. The Vault Key itself is
+ * unchanged and is never wiped by this function: ownership stays
+ * with the caller, which holds it as the unlocked vault key.
+ */
+export async function resetMasterPasswordAfterRecovery(
+  vaultKey: Uint8Array,
+  newPassword: string,
+  userId: string,
+  store: VaultProfileStore,
+  deps: VaultDeps = {}
+): Promise<{ profile: VaultProfile; recoveryKeyDisplay: string }> {
+  if (vaultKey.length !== VAULT_KEY_LENGTH) {
+    throw new VaultUnlockError('The vault must be unlocked to reset the master password.');
+  }
+  if (!evaluateMasterPassword(newPassword).isValid) {
+    throw new VaultUnlockError(MASTER_PASSWORD_POLICY_MESSAGE);
+  }
+  const profile = await store.getVaultProfile(userId);
+  if (!profile) {
+    throw new VaultUnlockError('Set up the vault with a master password first.');
+  }
+  const result = await saveProfileWithNewPassword(
+    vaultKey,
+    newPassword,
+    profile,
+    store,
+    deps,
+    true
+  );
+  // A recovery reset always re-issues, so the display form is
+  // always present; the helper's nullable type covers the
+  // change-password case, where no recovery key may exist.
+  return { profile: result.profile, recoveryKeyDisplay: result.recoveryKeyDisplay as string };
 }
