@@ -39,9 +39,10 @@ export type VaultContextValue = {
   biometricAvailable: boolean;
   /** Counts-only report from the last one-time legacy migration run, if any. */
   migrationReport: MigrationReport | null;
-  autoLockMs: number;
-  /** Changes the inactivity auto-lock delay. Ignored unless positive. */
-  setAutoLockMs: (ms: number) => void;
+  /** Whether auto-lock is on. Off by default: the vault stays unlocked after authentication. */
+  autoLockEnabled: boolean;
+  /** Turns auto-lock on or off. */
+  setAutoLockEnabled: (enabled: boolean) => void;
   unlockWithPassword: (password: string) => Promise<boolean>;
   /** Evaluates a candidate master password against the creation policy. */
   evaluateMasterPassword: (password: string) => MasterPasswordEvaluation;
@@ -50,6 +51,12 @@ export type VaultContextValue = {
   disableBiometrics: () => Promise<void>;
   lock: () => void;
   noteActivity: () => void;
+  /**
+   * Suspends background/inactivity locking until the returned
+   * function is called. For the system document picker, which
+   * backgrounds the app while it is open.
+   */
+  suspendAutoLock: () => () => void;
 };
 
 const VaultContext = createContext<VaultContextValue | null>(null);
@@ -60,7 +67,9 @@ export type MigrationRunner = (userId: string, vaultKey: Uint8Array) => Promise<
 
 export type VaultProviderProps = {
   userId: string;
-  /** Inactivity delay before auto-lock. Defaults to DEFAULT_AUTO_LOCK_MS (5 minutes). */
+  /** Whether auto-lock starts on. Off by default. */
+  autoLockEnabled?: boolean;
+  /** Inactivity delay used when auto-lock is on. Defaults to DEFAULT_AUTO_LOCK_MS (5 minutes). */
   autoLockMs?: number;
   store?: VaultProfileStore;
   vaultDeps?: VaultDeps;
@@ -70,9 +79,11 @@ export type VaultProviderProps = {
 };
 
 /**
- * Holds the Vault Key in memory only. Locking (inactivity timeout,
- * background/inactive app state, sign-out via unmount, or an explicit
- * call) wipes the key bytes. Each successful unlock runs the one-time
+ * Holds the Vault Key in memory only. Locking (inactivity timeout or
+ * background/inactive app state while auto-lock is on, sign-out via
+ * unmount, or an explicit call) wipes the key bytes. Auto-lock is
+ * off by default, so after authentication the vault stays unlocked
+ * until the switch is turned on. Each successful unlock runs the one-time
  * legacy migration once, in the background: newly migrated items
  * arrive through the live vault subscription, and a failed run
  * leaves everything pending for the next unlock without failing
@@ -80,6 +91,7 @@ export type VaultProviderProps = {
  */
 export function VaultProvider({
   userId,
+  autoLockEnabled: initialAutoLockEnabled = false,
   autoLockMs: initialAutoLockMs = DEFAULT_AUTO_LOCK_MS,
   store: storeProp,
   vaultDeps = EMPTY_VAULT_DEPS,
@@ -90,7 +102,8 @@ export function VaultProvider({
     () => storeProp ?? { getVaultProfile, saveVaultProfile },
     [storeProp]
   );
-  const [currentAutoLockMs, setCurrentAutoLockMs] = useState(initialAutoLockMs);
+  const [currentAutoLockMs] = useState(initialAutoLockMs);
+  const [autoLockEnabled, setAutoLockEnabled] = useState(initialAutoLockEnabled);
   const [vaultKey, setVaultKey] = useState<Uint8Array | null>(null);
   const [locked, setLocked] = useState(true);
   const [unlocking, setUnlocking] = useState(false);
@@ -131,7 +144,16 @@ export function VaultProvider({
     }
   }, []);
 
+  // While true, background/inactivity locking is suspended. The system
+  // document picker backgrounds the app, so without this the vault
+  // would lock (and wipe the key) the moment the picker opens, and
+  // the import waiting on its result could never complete.
+  const lockSuspendedRef = useRef(false);
+
   const lock = useCallback(() => {
+    if (lockSuspendedRef.current) {
+      return;
+    }
     clearTimer();
     lockVaultKey(vaultKeyRef.current);
     vaultKeyRef.current = null;
@@ -144,18 +166,12 @@ export function VaultProvider({
 
   const scheduleAutoLock = useCallback(() => {
     clearTimer();
-    if (currentAutoLockMs > 0) {
+    if (autoLockEnabled && currentAutoLockMs > 0) {
       timerRef.current = setTimeout(() => {
         lock();
       }, currentAutoLockMs);
     }
-  }, [currentAutoLockMs, clearTimer, lock]);
-
-  const setAutoLockMs = useCallback((ms: number) => {
-    if (Number.isFinite(ms) && ms > 0) {
-      setCurrentAutoLockMs(ms);
-    }
-  }, []);
+  }, [autoLockEnabled, currentAutoLockMs, clearTimer, lock]);
 
   const noteActivity = useCallback(() => {
     if (lockedRef.current) {
@@ -164,10 +180,31 @@ export function VaultProvider({
     scheduleAutoLock();
   }, [scheduleAutoLock]);
 
-  // Auto-lock on background/inactive, and key wipe on unmount.
+  const suspendAutoLock = useCallback(() => {
+    clearTimer();
+    lockSuspendedRef.current = true;
+    return () => {
+      // Keep suspension for a short grace period: AppState
+      // 'inactive' events from returning to the foreground can
+      // arrive after the picker result does, and clearing the
+      // flag immediately would let one of them lock the vault
+      // before the import report is shown.
+      setTimeout(() => {
+        lockSuspendedRef.current = false;
+        noteActivity();
+      }, 2000);
+    };
+  }, [clearTimer, noteActivity]);
+
+  // Auto-lock on background/inactive when the switch is on, and
+  // key wipe on unmount. With auto-lock off, backgrounding never locks.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
-      if ((state === 'background' || state === 'inactive') && !lockedRef.current) {
+      if (
+        autoLockEnabled &&
+        (state === 'background' || state === 'inactive') &&
+        !lockedRef.current
+      ) {
         lock();
       }
     }) as unknown as { remove?: () => void } | (() => void) | undefined;
@@ -181,7 +218,7 @@ export function VaultProvider({
       lockVaultKey(vaultKeyRef.current);
       vaultKeyRef.current = null;
     };
-  }, [clearTimer, lock]);
+  }, [autoLockEnabled, clearTimer, lock]);
 
   // Inactivity auto-lock while unlocked.
   useEffect(() => {
@@ -301,8 +338,8 @@ export function VaultProvider({
       needsSetup,
       biometricAvailable,
       migrationReport,
-      autoLockMs: currentAutoLockMs,
-      setAutoLockMs,
+      autoLockEnabled,
+      setAutoLockEnabled,
       unlockWithPassword: handleUnlockWithPassword,
       evaluateMasterPassword,
       unlockWithBiometrics: handleUnlockWithBiometrics,
@@ -310,6 +347,7 @@ export function VaultProvider({
       disableBiometrics: handleDisableBiometrics,
       lock,
       noteActivity,
+      suspendAutoLock,
     }),
     [
       userId,
@@ -320,14 +358,15 @@ export function VaultProvider({
       needsSetup,
       biometricAvailable,
       migrationReport,
-      currentAutoLockMs,
-      setAutoLockMs,
+      autoLockEnabled,
+      setAutoLockEnabled,
       handleUnlockWithPassword,
       handleUnlockWithBiometrics,
       handleEnableBiometrics,
       handleDisableBiometrics,
       lock,
       noteActivity,
+      suspendAutoLock,
     ]
   );
 

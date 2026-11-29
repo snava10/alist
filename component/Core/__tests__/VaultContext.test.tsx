@@ -81,7 +81,7 @@ describe('VaultProvider', () => {
     expect(captured?.unlockError).toMatch(/incorrect/i);
   });
 
-  it('auto-locks after the configured inactivity delay and wipes the key bytes', async () => {
+  it('stays unlocked when auto-lock is off by default, even after the delay passes', async () => {
     const { store } = makeStore();
     render(
       <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockMs={100}>
@@ -91,19 +91,20 @@ describe('VaultProvider', () => {
     await act(async () => {
       await captured!.unlockWithPassword(TEST_PASSWORD);
     });
+    expect(captured?.autoLockEnabled).toBe(false);
     const key = captured?.vaultKey as Uint8Array;
     expect(key).toHaveLength(32);
     expect(key.some((b) => b !== 0)).toBe(true);
 
-    await waitFor(() => expect(captured?.locked).toBe(true), { timeout: 2000 });
-    expect(captured?.vaultKey).toBeNull();
-    expect(key).toEqual(new Uint8Array(32));
+    await sleep(200);
+    expect(captured?.locked).toBe(false);
+    expect(captured?.vaultKey).toBe(key);
   });
 
-  it('applies a changed auto-lock delay and locks after it', async () => {
+  it('auto-locks after the delay once auto-lock is turned on, and wipes the key bytes', async () => {
     const { store } = makeStore();
     render(
-      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockMs={10_000}>
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockMs={100}>
         <Probe />
       </VaultProvider>
     );
@@ -111,34 +112,53 @@ describe('VaultProvider', () => {
       await captured!.unlockWithPassword(TEST_PASSWORD);
     });
     expect(captured?.locked).toBe(false);
-    expect(captured?.autoLockMs).toBe(10_000);
 
     act(() => {
-      captured!.setAutoLockMs(100);
+      captured!.setAutoLockEnabled(true);
     });
-    expect(captured?.autoLockMs).toBe(100);
+    expect(captured?.autoLockEnabled).toBe(true);
+    const key = captured?.vaultKey as Uint8Array;
     await waitFor(() => expect(captured?.locked).toBe(true), { timeout: 2000 });
     expect(captured?.vaultKey).toBeNull();
+    expect(key).toEqual(new Uint8Array(32));
   });
 
-  it('ignores non-positive auto-lock delays', async () => {
+  it('stops auto-locking when auto-lock is turned back off', async () => {
     const { store } = makeStore();
     render(
-      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockMs={10_000}>
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockMs={100} autoLockEnabled>
         <Probe />
       </VaultProvider>
     );
-    act(() => {
-      captured!.setAutoLockMs(0);
-      captured!.setAutoLockMs(-5);
+    await act(async () => {
+      await captured!.unlockWithPassword(TEST_PASSWORD);
     });
-    expect(captured?.autoLockMs).toBe(10_000);
+    act(() => {
+      captured!.setAutoLockEnabled(false);
+    });
+    expect(captured?.autoLockEnabled).toBe(false);
+    await sleep(200);
+    expect(captured?.locked).toBe(false);
   });
 
-  it('reschedules the auto-lock timer on activity', async () => {
+  it('ignores non-positive auto-lock delays even when auto-lock is on', async () => {
     const { store } = makeStore();
     render(
-      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockMs={200}>
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockMs={0} autoLockEnabled>
+        <Probe />
+      </VaultProvider>
+    );
+    await act(async () => {
+      await captured!.unlockWithPassword(TEST_PASSWORD);
+    });
+    await sleep(150);
+    expect(captured?.locked).toBe(false);
+  });
+
+  it('reschedules the auto-lock timer on activity while auto-lock is on', async () => {
+    const { store } = makeStore();
+    render(
+      <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockMs={200} autoLockEnabled>
         <Probe />
       </VaultProvider>
     );
@@ -154,7 +174,7 @@ describe('VaultProvider', () => {
     await waitFor(() => expect(captured?.locked).toBe(true), { timeout: 2000 });
   });
 
-  it('locks immediately when the app moves to the background', async () => {
+  it('locks immediately when the app moves to the background while auto-lock is on', async () => {
     const { store } = makeStore();
     let appStateHandler: ((state: string) => void) | null = null;
     const addEventListenerSpy = jest.spyOn(AppState, 'addEventListener').mockImplementation(((
@@ -165,7 +185,7 @@ describe('VaultProvider', () => {
     }) as never);
     try {
       render(
-        <VaultProvider userId="u1" store={store} vaultDeps={DEPS}>
+        <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockEnabled>
           <Probe />
         </VaultProvider>
       );
@@ -187,6 +207,86 @@ describe('VaultProvider', () => {
         appStateHandler?.('active');
       });
       expect(captured?.locked).toBe(false);
+    } finally {
+      addEventListenerSpy.mockRestore();
+    }
+  });
+
+  it('does not lock when the app moves to the background while auto-lock is off', async () => {
+    const { store } = makeStore();
+    let appStateHandler: ((state: string) => void) | null = null;
+    const addEventListenerSpy = jest.spyOn(AppState, 'addEventListener').mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      appStateHandler = args[1] as (state: string) => void;
+      return { remove: jest.fn() };
+    }) as never);
+    try {
+      render(
+        <VaultProvider userId="u1" store={store} vaultDeps={DEPS}>
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      expect(captured?.autoLockEnabled).toBe(false);
+      act(() => {
+        appStateHandler?.('background');
+      });
+      expect(captured?.locked).toBe(false);
+      expect(captured?.vaultKey).not.toBeNull();
+    } finally {
+      addEventListenerSpy.mockRestore();
+    }
+  });
+
+  it('does not lock while auto-lock is suspended, and locks again after resuming', async () => {
+    const { store } = makeStore();
+    let appStateHandler: ((state: string) => void) | null = null;
+    const addEventListenerSpy = jest.spyOn(AppState, 'addEventListener').mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      appStateHandler = args[1] as (state: string) => void;
+      return { remove: jest.fn() };
+    }) as never);
+    try {
+      render(
+        <VaultProvider userId="u1" store={store} vaultDeps={DEPS} autoLockEnabled>
+          <Probe />
+        </VaultProvider>
+      );
+      await act(async () => {
+        await captured!.unlockWithPassword(TEST_PASSWORD);
+      });
+      expect(captured?.locked).toBe(false);
+      const resume = captured!.suspendAutoLock();
+      act(() => {
+        appStateHandler?.('background');
+      });
+      expect(captured?.locked).toBe(false);
+      expect(captured?.vaultKey).not.toBeNull();
+      act(() => {
+        captured!.lock();
+      });
+      expect(captured?.locked).toBe(false);
+      expect(captured?.vaultKey).not.toBeNull();
+
+      act(() => {
+        resume();
+      });
+      // During the grace period after resuming, a late background
+      // event from returning to the foreground must not lock.
+      act(() => {
+        appStateHandler?.('background');
+      });
+      expect(captured?.locked).toBe(false);
+      await sleep(2100);
+      act(() => {
+        appStateHandler?.('background');
+      });
+      expect(captured?.locked).toBe(true);
+      expect(captured?.vaultKey).toBeNull();
     } finally {
       addEventListenerSpy.mockRestore();
     }

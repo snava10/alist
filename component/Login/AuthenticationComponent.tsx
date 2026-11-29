@@ -62,14 +62,6 @@ export default function AuthenticationComponent({
     <View style={{ flex: 1 }}>
       <View style={styles.child_view}>
         <Pressable
-          style={[globalStyles.button, globalStyles.button.primary.main]}
-          onPress={logOutFn}
-        >
-          <Text style={globalStyles.button.text.default}>Log Out</Text>
-        </Pressable>
-      </View>
-      <View style={styles.child_view}>
-        <Pressable
           style={[globalStyles.button, globalStyles.button.primary.outlined]}
           onPress={deleteAccountFn}
         >

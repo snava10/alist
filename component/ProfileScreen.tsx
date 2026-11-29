@@ -8,13 +8,10 @@ import { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { deleteVaultItems } from './Core/Storage';
 import { useVaultContextOptional } from './Core/VaultContext';
 import { exportItemsToCsv } from './Core/CsvExport';
+import { importCsvItems, previewCsvImport, type CsvImportPreview } from './Core/CsvImport';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import analytics from '@react-native-firebase/analytics';
-
-const AUTO_LOCK_OPTIONS = [
-  { label: '1 min', ms: 60_000, testID: 'auto-lock-1m' },
-  { label: '5 min', ms: 300_000, testID: 'auto-lock-5m' },
-  { label: '15 min', ms: 900_000, testID: 'auto-lock-15m' },
-] as const;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export default function ProfileScreen({ route }: any) {
@@ -28,12 +25,14 @@ export default function ProfileScreen({ route }: any) {
   const [exportStatus, setExportStatus] = useState('');
   const [isExporting, setIsExporting] = useState(false);
   const [biometricStatus, setBiometricStatus] = useState('');
-  const [autoLockOpen, setAutoLockOpen] = useState(false);
+  const [showImportWarningModal, setShowImportWarningModal] = useState(false);
+  const [showImportReportModal, setShowImportReportModal] = useState(false);
+  const [importPreview, setImportPreview] = useState<CsvImportPreview | null>(null);
+  const [importFileName, setImportFileName] = useState('');
+  const [importStatus, setImportStatus] = useState('');
+  const [isImporting, setIsImporting] = useState(false);
 
   const vault = useVaultContextOptional();
-  const selectedAutoLockLabel = AUTO_LOCK_OPTIONS.find(
-    (option) => option.ms === vault?.autoLockMs
-  )?.label;
 
   const migrationReport = vault?.migrationReport;
   // The legacy plaintext export was a safety net while migration was
@@ -58,6 +57,68 @@ export default function ProfileScreen({ route }: any) {
       }
     }
   }
+
+  // CSV import: warning modal first, then the document picker, then
+  // a counts-only pre-import report. Nothing is written before the
+  // user confirms the report. The picked file is read in memory only
+  // and never deleted, uploaded, or logged.
+  const handlePickImportFile = async () => {
+    setShowImportWarningModal(false);
+    const vaultKey = vault?.vaultKey ?? null;
+    if (!vaultKey) {
+      setImportStatus('The vault is locked. Unlock it and try again.');
+      return;
+    }
+    const currentUserId = auth().currentUser?.uid ?? user?.uid;
+    if (!currentUserId) {
+      setImportStatus('Import failed. Please try again.');
+      return;
+    }
+    // The document picker backgrounds the app; without suspension
+    // the vault would lock (and wipe the key) while it is open, and
+    // the import waiting on its result could never complete.
+    const resumeAutoLock = vault?.suspendAutoLock?.() ?? (() => {});
+    try {
+      // Both MIME spellings for CSV: Android's MediaStore reports
+      // .csv files as text/comma-separated-values, so filtering on
+      // text/csv alone greys every CSV file out of the picker.
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: ['text/csv', 'text/comma-separated-values'],
+        copyToCacheDirectory: false,
+      });
+      const assets = (picked as { assets?: Array<{ uri: string; name?: string }> }).assets;
+      const uri = assets?.[0]?.uri ?? (picked as { uri?: string }).uri;
+      const fileName = assets?.[0]?.name ?? 'CSV file';
+      if (!uri) {
+        return;
+      }
+      const content = await FileSystem.readAsStringAsync(uri);
+      const preview = await previewCsvImport(currentUserId, vaultKey, content);
+      if (preview.rows.length === 0) {
+        setImportStatus(
+          preview.malformedLines.length > 0
+            ? `The file has no valid rows. ${preview.malformedLines.length} malformed row${preview.malformedLines.length === 1 ? '' : 's'} skipped.`
+            : 'No items found in the file.'
+        );
+        return;
+      }
+      setImportFileName(fileName);
+      setImportPreview(preview);
+      setShowImportReportModal(true);
+    } catch {
+      setImportStatus('Import failed. The file could not be read or is not a valid CSV file.');
+    } finally {
+      resumeAutoLock();
+    }
+  };
+
+  const importReportMessage = importPreview
+    ? `Import ${importPreview.rows.length} item${importPreview.rows.length === 1 ? '' : 's'} from ${importFileName}? ${importPreview.newCount} new, ${importPreview.updateCount} will override existing values.${
+        importPreview.malformedLines.length > 0
+          ? ` ${importPreview.malformedLines.length} malformed row${importPreview.malformedLines.length === 1 ? '' : 's'} will be skipped (lines ${importPreview.malformedLines.join(', ')}).`
+          : ''
+      } This file contains secrets in plain text. Delete it from Files and Trash after importing, and do not email, upload, or share it.`
+    : '';
 
   return (
     <View
@@ -135,33 +196,37 @@ export default function ProfileScreen({ route }: any) {
                 }}
               />
               <SettingsRow
-                label="Auto-lock after"
-                value={selectedAutoLockLabel}
-                testID="auto-lock-dropdown"
-                accessibilityLabel={`Auto-lock after, currently ${selectedAutoLockLabel ?? 'unset'}`}
-                onPress={() => setAutoLockOpen((open) => !open)}
-                showDivider={autoLockOpen}
+                label="Auto-lock"
+                toggleValue={vault.autoLockEnabled}
+                testID="auto-lock-toggle-button"
+                accessibilityLabel="Auto-lock"
+                onToggle={(enabled) => {
+                  vault.setAutoLockEnabled(enabled);
+                }}
               />
-              {autoLockOpen
-                ? AUTO_LOCK_OPTIONS.map((option, index, options) => (
-                    <SettingsRow
-                      key={option.testID}
-                      label={option.label}
-                      value={vault.autoLockMs === option.ms ? '✓' : undefined}
-                      testID={option.testID}
-                      accessibilityLabel={`Auto-lock after ${option.label}`}
-                      onPress={() => {
-                        vault.setAutoLockMs(option.ms);
-                        setAutoLockOpen(false);
-                      }}
-                      showDivider={index < options.length - 1}
-                    />
-                  ))
-                : null}
             </View>
             {biometricStatus ? (
               <Text testID="biometric-status" style={styles.statusText}>
                 {biometricStatus}
+              </Text>
+            ) : null}
+            <Text style={styles.sectionTitle}>Data</Text>
+            <View style={styles.card}>
+              <SettingsRow
+                label="Import"
+                value="CSV file"
+                disabled={isImporting}
+                testID="import-button"
+                accessibilityLabel="Import CSV file"
+                onPress={() => {
+                  setImportStatus('');
+                  setShowImportWarningModal(true);
+                }}
+              />
+            </View>
+            {importStatus ? (
+              <Text testID="import-status" style={styles.statusText}>
+                {importStatus}
               </Text>
             ) : null}
           </>
@@ -299,6 +364,73 @@ export default function ProfileScreen({ route }: any) {
             setShowExportModal(false);
           }}
           visible={showExportModal}
+        ></ConfirmationModal>
+      ) : (
+        <></>
+      )}
+      {isLoggedIn && showImportWarningModal ? (
+        <ConfirmationModal
+          message="This file contains your items in plain text. Import only on a trusted device, and only a file you exported from this app or created yourself. Anyone who can open the file can read every secret. Do not email, upload, or share it. Delete it from Files and Trash after importing. Do you wish to choose a CSV file to import?"
+          item={null}
+          acceptCallbackFn={() => {
+            void handlePickImportFile();
+          }}
+          rejectCallbackFn={() => {
+            setShowImportWarningModal(false);
+          }}
+          hideModalFn={() => {
+            setShowImportWarningModal(false);
+          }}
+          visible={showImportWarningModal}
+        ></ConfirmationModal>
+      ) : (
+        <></>
+      )}
+      {isLoggedIn && showImportReportModal && importPreview ? (
+        <ConfirmationModal
+          message={importReportMessage}
+          item={null}
+          acceptCallbackFn={async () => {
+            const preview = importPreview;
+            const vaultKey = vault?.vaultKey ?? null;
+            setShowImportReportModal(false);
+            setImportPreview(null);
+            if (!vaultKey) {
+              setImportStatus('The vault is locked. Unlock it and try again.');
+              return;
+            }
+            const currentUserId = auth().currentUser?.uid ?? user?.uid;
+            if (!currentUserId) {
+              setImportStatus('Import failed. Please try again.');
+              return;
+            }
+            setIsImporting(true);
+            setImportStatus('Importing…');
+            try {
+              const report = await importCsvItems(
+                currentUserId,
+                vaultKey,
+                preview.rows,
+                preview.malformedLines
+              );
+              setImportStatus(
+                `Imported ${report.imported} item${report.imported === 1 ? '' : 's'}: ${report.created} new, ${report.updated} updated${report.failed > 0 ? `, ${report.failed} failed` : ''}. Delete the CSV file from Files and Trash.`
+              );
+            } catch {
+              setImportStatus('Import failed. Please try again.');
+            } finally {
+              setIsImporting(false);
+            }
+          }}
+          rejectCallbackFn={() => {
+            setShowImportReportModal(false);
+            setImportPreview(null);
+          }}
+          hideModalFn={() => {
+            setShowImportReportModal(false);
+            setImportPreview(null);
+          }}
+          visible={showImportReportModal}
         ></ConfirmationModal>
       ) : (
         <></>

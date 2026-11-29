@@ -46,11 +46,14 @@ jest.mock('../Core/Storage', () => ({
 
 const mockEnableBiometrics = jest.fn().mockResolvedValue(undefined);
 const mockDisableBiometrics = jest.fn().mockResolvedValue(undefined);
-const mockSetAutoLockMs = jest.fn();
+const mockSetAutoLockEnabled = jest.fn();
 const mockVaultLock = jest.fn();
 const mockVaultKey = new Uint8Array(32);
 let mockMigrationReport: any = null;
 let mockBiometricAvailable = false;
+let mockAutoLockEnabled = false;
+const mockResumeAutoLock = jest.fn();
+const mockSuspendAutoLock = jest.fn(() => mockResumeAutoLock);
 
 jest.mock('../Core/VaultContext', () => ({
   useVaultContextOptional: () => ({
@@ -58,16 +61,36 @@ jest.mock('../Core/VaultContext', () => ({
     locked: false,
     vaultKey: mockVaultKey,
     migrationReport: mockMigrationReport,
+    suspendAutoLock: mockSuspendAutoLock,
     biometricAvailable: mockBiometricAvailable,
-    autoLockMs: 300_000,
+    autoLockEnabled: mockAutoLockEnabled,
     enableBiometrics: mockEnableBiometrics,
     disableBiometrics: mockDisableBiometrics,
-    setAutoLockMs: mockSetAutoLockMs,
+    setAutoLockEnabled: mockSetAutoLockEnabled,
   }),
 }));
 
 jest.mock('../Core/CsvExport', () => ({
   exportItemsToCsv: jest.fn(),
+}));
+
+jest.mock('../Core/CsvImport', () => ({
+  previewCsvImport: jest.fn(),
+  importCsvItems: jest.fn(),
+}));
+
+jest.mock('expo-document-picker', () => ({
+  getDocumentAsync: jest.fn(async () => ({ canceled: true, assets: null })),
+}));
+
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///documents/',
+  readAsStringAsync: jest.fn(),
+  StorageAccessFramework: {
+    requestDirectoryPermissionsAsync: jest.fn().mockResolvedValue({ granted: false }),
+    createFileAsync: jest.fn(),
+    writeAsStringAsync: jest.fn(),
+  },
 }));
 
 const mockLogEvent = jest.fn().mockResolvedValue(undefined);
@@ -84,6 +107,9 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import auth from '@react-native-firebase/auth';
 import { deleteVaultItems } from '../Core/Storage';
 import { exportItemsToCsv } from '../Core/CsvExport';
+import { importCsvItems, previewCsvImport } from '../Core/CsvImport';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import ProfileScreen from '../ProfileScreen';
 
 // ProfileScreen takes its user from the route prop and uses no
@@ -128,27 +154,38 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
   });
 
-  it('changes the auto-lock delay when an auto-lock option is pressed', async () => {
+  it('renders the auto-lock switch off by default and with no delay options', async () => {
     renderProfileScreen({ user: mockUser });
 
-    expect(screen.queryByTestId('auto-lock-1m')).toBeNull();
-    fireEvent.press(screen.getByTestId('auto-lock-dropdown'));
     await waitFor(() => {
-      expect(screen.getByTestId('auto-lock-1m')).toBeTruthy();
+      expect(screen.getByTestId('auto-lock-toggle-button')).toBeTruthy();
     });
-    fireEvent.press(screen.getByTestId('auto-lock-1m'));
-    expect(mockSetAutoLockMs).toHaveBeenCalledWith(60_000);
+    expect(screen.getByTestId('auto-lock-toggle-button').props.value).toBe(false);
+    expect(screen.queryByTestId('auto-lock-dropdown')).toBeNull();
     expect(screen.queryByTestId('auto-lock-1m')).toBeNull();
   });
 
-  it('shows the current auto-lock delay on the collapsed dropdown row', async () => {
+  it('turns auto-lock on and off from the switch', async () => {
     renderProfileScreen({ user: mockUser });
 
     await waitFor(() => {
-      expect(screen.getByTestId('auto-lock-dropdown')).toBeTruthy();
+      expect(screen.getByTestId('auto-lock-toggle-button')).toBeTruthy();
     });
-    expect(screen.getByText('5 min')).toBeTruthy();
-    expect(screen.queryByTestId('auto-lock-5m')).toBeNull();
+    fireEvent(screen.getByTestId('auto-lock-toggle-button'), 'valueChange', true);
+    expect(mockSetAutoLockEnabled).toHaveBeenCalledWith(true);
+
+    mockAutoLockEnabled = true;
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('auto-lock-toggle-button').props.value).toBe(true);
+      });
+      fireEvent(screen.getByTestId('auto-lock-toggle-button'), 'valueChange', false);
+      expect(mockSetAutoLockEnabled).toHaveBeenCalledWith(false);
+    } finally {
+      mockAutoLockEnabled = false;
+    }
   });
 
   it('enables biometric unlock when the switch is turned on', async () => {
@@ -184,16 +221,16 @@ describe('ProfileScreen - Rendering Tests', () => {
     renderProfileScreen({ user: mockUser });
 
     await waitFor(() => {
-      expect(screen.getByRole('switch')).toBeTruthy();
+      expect(screen.getByTestId('biometric-toggle-button')).toBeTruthy();
     });
-    expect(screen.getByRole('switch').props.value).toBe(false);
+    expect(screen.getByTestId('biometric-toggle-button').props.value).toBe(false);
 
     mockBiometricAvailable = true;
     try {
       renderProfileScreen({ user: mockUser });
 
       await waitFor(() => {
-        expect(screen.getAllByRole('switch')[0]?.props.value).toBe(true);
+        expect(screen.getByTestId('biometric-toggle-button').props.value).toBe(true);
       });
     } finally {
       mockBiometricAvailable = false;
@@ -603,5 +640,122 @@ describe('ProfileScreen - Rendering Tests', () => {
     await waitFor(() => {
       expect(screen.getByTestId('export-status')).toHaveTextContent('Export failed');
     });
+  });
+
+  it('renders the Import row for a signed-in user with an unlocked vault', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByText('Import')).toBeTruthy();
+      expect(screen.getByTestId('import-button')).toBeTruthy();
+    });
+  });
+
+  it('imports nothing when the picker is cancelled', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: true,
+      assets: null,
+    });
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('import-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/choose a CSV file to import/)).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/will override existing values/)).toBeNull();
+    });
+    expect(previewCsvImport).not.toHaveBeenCalled();
+    expect(importCsvItems).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockSuspendAutoLock).toHaveBeenCalled());
+    await waitFor(() => expect(mockResumeAutoLock).toHaveBeenCalled());
+  });
+
+  it('shows the pre-import report and writes only after it is confirmed', async () => {
+    const preview = {
+      rows: [{ name: 'email', value: 'email-secret', line: 2 }],
+      malformedLines: [3],
+      newCount: 1,
+      updateCount: 0,
+    };
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///import.csv', name: 'alist-export.csv' }],
+    });
+    (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue(
+      'key,value\nemail,email-secret\n'
+    );
+    (previewCsvImport as jest.Mock).mockResolvedValue(preview);
+    (importCsvItems as jest.Mock).mockResolvedValue({
+      created: 1,
+      updated: 0,
+      failed: 0,
+      imported: 1,
+      malformedLines: [3],
+    });
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('import-button'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/will override existing values/)).toBeTruthy();
+      expect(screen.getByText(/1 malformed row.*skipped/)).toBeTruthy();
+    });
+    expect(importCsvItems).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('import-status')).toHaveTextContent('Imported 1 item');
+      expect(screen.getByTestId('import-status')).toHaveTextContent('1 new, 0 updated');
+    });
+    expect(importCsvItems).toHaveBeenCalledWith(
+      mockUser.uid,
+      mockVaultKey,
+      preview.rows,
+      preview.malformedLines
+    );
+    expect(mockSuspendAutoLock).toHaveBeenCalled();
+    expect(mockResumeAutoLock).toHaveBeenCalled();
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledWith({
+      type: ['text/csv', 'text/comma-separated-values'],
+      copyToCacheDirectory: false,
+    });
+    expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith('file:///import.csv');
+  });
+
+  it('shows an error and writes nothing when the file cannot be parsed', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///import.csv', name: 'alist-export.csv' }],
+    });
+    (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue('key,value\n"unclosed\n');
+    const parseError = new Error('CSV must start with a key,value header');
+    parseError.name = 'CsvParseError';
+    (previewCsvImport as jest.Mock).mockRejectedValue(parseError);
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('import-button'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-status')).toHaveTextContent('Import failed');
+    });
+    expect(importCsvItems).not.toHaveBeenCalled();
   });
 });

@@ -39,9 +39,9 @@ export const VAULT_SCHEMA_VERSION = 2 as const;
 export const VAULT_PROFILE_SCHEMA_VERSION = 1 as const;
 
 /**
- * Default inactivity delay before auto-lock. The middle of the 1 / 5 / 15
- * minute options in the transformation plan; the vault provider allows
- * callers to configure a different delay.
+ * Fixed inactivity delay used when auto-lock is switched on. The
+ * vault provider allows callers to configure a different delay, but
+ * the UI no longer offers a choice of delay.
  */
 export const DEFAULT_AUTO_LOCK_MS = 5 * 60 * 1000;
 
