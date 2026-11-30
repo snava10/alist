@@ -24,6 +24,11 @@ jest.mock('expo-secure-store', () => ({
   deleteItemAsync: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('expo-clipboard', () => ({
+  setStringAsync: jest.fn().mockResolvedValue(undefined),
+  getStringAsync: jest.fn().mockResolvedValue(''),
+}));
+
 jest.mock('../Login/FacebookLogin', () => ({
   __esModule: true,
   default: () => null,
@@ -41,11 +46,92 @@ jest.mock('../Login/AppleLogin', () => ({
 
 jest.mock('../Core/Storage', () => ({
   ...jest.requireActual('../Core/Storage'),
-  deleteItems: jest.fn().mockResolvedValue(3),
+  deleteVaultItems: jest.fn().mockResolvedValue(3),
+}));
+
+const mockEnableBiometrics = jest.fn().mockResolvedValue(undefined);
+const mockDisableBiometrics = jest.fn().mockResolvedValue(undefined);
+const mockSetAutoLockEnabled = jest.fn();
+const mockVaultLock = jest.fn();
+const mockVaultKey = new Uint8Array(32);
+const mockEnableRecoveryKey = jest.fn();
+const mockChangeMasterPassword = jest.fn();
+let mockMigrationReport: any = null;
+let mockBiometricAvailable = false;
+let mockAutoLockEnabled = false;
+let mockRecoveryEnabled = false;
+const mockResumeAutoLock = jest.fn();
+const mockSuspendAutoLock = jest.fn(() => mockResumeAutoLock);
+
+jest.mock('../Core/VaultContext', () => ({
+  useVaultContextOptional: () => ({
+    lock: mockVaultLock,
+    locked: false,
+    vaultKey: mockVaultKey,
+    migrationReport: mockMigrationReport,
+    suspendAutoLock: mockSuspendAutoLock,
+    biometricAvailable: mockBiometricAvailable,
+    autoLockEnabled: mockAutoLockEnabled,
+    recoveryEnabled: mockRecoveryEnabled,
+    enableBiometrics: mockEnableBiometrics,
+    disableBiometrics: mockDisableBiometrics,
+    setAutoLockEnabled: mockSetAutoLockEnabled,
+    enableRecoveryKey: mockEnableRecoveryKey,
+    changeMasterPassword: mockChangeMasterPassword,
+    evaluateMasterPassword: (password: string) => {
+      const meetsMinLength = password.length >= 8;
+      const hasUppercase = /[A-Z]/.test(password);
+      const hasDigit = /[0-9]/.test(password);
+      const hasSpecial = /[^A-Za-z0-9]/.test(password);
+      const hasLowercase = /[a-z]/.test(password);
+      const missingRequirements: string[] = [];
+      if (!meetsMinLength) {
+        missingRequirements.push('minLength');
+      }
+      if (!hasUppercase) {
+        missingRequirements.push('uppercase');
+      }
+      if (!hasDigit) {
+        missingRequirements.push('digit');
+      }
+      if (!hasSpecial) {
+        missingRequirements.push('special');
+      }
+      return {
+        isValid: missingRequirements.length === 0,
+        strength: 'strong',
+        meetsMinLength,
+        hasUppercase,
+        hasDigit,
+        hasSpecial,
+        hasLowercase,
+        missingRequirements,
+      };
+    },
+  }),
 }));
 
 jest.mock('../Core/CsvExport', () => ({
   exportItemsToCsv: jest.fn(),
+}));
+
+jest.mock('../Core/CsvImport', () => ({
+  previewCsvImport: jest.fn(),
+  importCsvItems: jest.fn(),
+}));
+
+jest.mock('expo-document-picker', () => ({
+  getDocumentAsync: jest.fn(async () => ({ canceled: true, assets: null })),
+}));
+
+jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///documents/',
+  readAsStringAsync: jest.fn(),
+  StorageAccessFramework: {
+    requestDirectoryPermissionsAsync: jest.fn().mockResolvedValue({ granted: false }),
+    createFileAsync: jest.fn(),
+    writeAsStringAsync: jest.fn(),
+  },
 }));
 
 const mockLogEvent = jest.fn().mockResolvedValue(undefined);
@@ -58,32 +144,24 @@ jest.mock('@react-native-firebase/analytics', () => ({
 
 import React from 'react';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react-native';
+import * as Clipboard from 'expo-clipboard';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { NavigationContainer } from '@react-navigation/native';
-import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import auth from '@react-native-firebase/auth';
-import { deleteItems } from '../Core/Storage';
+import { deleteVaultItems } from '../Core/Storage';
 import { exportItemsToCsv } from '../Core/CsvExport';
-import { View, Text } from 'react-native';
+import { importCsvItems, previewCsvImport } from '../Core/CsvImport';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
 import ProfileScreen from '../ProfileScreen';
 
-const Stack = createNativeStackNavigator();
-
-const HomeScreen = () => (
-  <View>
-    <Text>Home</Text>
-  </View>
-);
-
+// ProfileScreen takes its user from the route prop and uses no
+// navigation hooks, so render it directly: wrapping it in a real
+// stack navigator makes absence queries throw a navigation-context
+// error from the navigator internals.
 const renderProfileScreen = (params: any) =>
   render(
     <SafeAreaProvider>
-      <NavigationContainer>
-        <Stack.Navigator>
-          <Stack.Screen name="Profile" component={ProfileScreen} initialParams={params} />
-          <Stack.Screen name="Home" component={HomeScreen} />
-        </Stack.Navigator>
-      </NavigationContainer>
+      <ProfileScreen route={{ params }} />
     </SafeAreaProvider>
   );
 
@@ -113,9 +191,91 @@ describe('ProfileScreen - Rendering Tests', () => {
       expect(screen.getByText('Test User')).toBeTruthy();
       expect(screen.getByText('Export')).toBeTruthy();
       expect(screen.getByText('Backup Old')).toBeTruthy();
-      expect(screen.getByText('Log Out')).toBeTruthy();
       expect(screen.getByText('Delete Account')).toBeTruthy();
     });
+  });
+
+  it('renders the auto-lock switch off by default and with no delay options', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auto-lock-toggle-button')).toBeTruthy();
+    });
+    expect(screen.getByTestId('auto-lock-toggle-button').props.value).toBe(false);
+    expect(screen.queryByTestId('auto-lock-dropdown')).toBeNull();
+    expect(screen.queryByTestId('auto-lock-1m')).toBeNull();
+  });
+
+  it('turns auto-lock on and off from the switch', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auto-lock-toggle-button')).toBeTruthy();
+    });
+    fireEvent(screen.getByTestId('auto-lock-toggle-button'), 'valueChange', true);
+    expect(mockSetAutoLockEnabled).toHaveBeenCalledWith(true);
+
+    mockAutoLockEnabled = true;
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('auto-lock-toggle-button').props.value).toBe(true);
+      });
+      fireEvent(screen.getByTestId('auto-lock-toggle-button'), 'valueChange', false);
+      expect(mockSetAutoLockEnabled).toHaveBeenCalledWith(false);
+    } finally {
+      mockAutoLockEnabled = false;
+    }
+  });
+
+  it('enables biometric unlock when the switch is turned on', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('biometric-toggle-button')).toBeTruthy();
+    });
+    fireEvent(screen.getByTestId('biometric-toggle-button'), 'valueChange', true);
+    await waitFor(() => expect(mockEnableBiometrics).toHaveBeenCalled());
+    expect(screen.getByTestId('biometric-status')).toHaveTextContent('Biometric unlock enabled.');
+  });
+
+  it('disables biometric unlock when the switch is turned off', async () => {
+    mockBiometricAvailable = true;
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('biometric-toggle-button')).toBeTruthy();
+      });
+      fireEvent(screen.getByTestId('biometric-toggle-button'), 'valueChange', false);
+      await waitFor(() => expect(mockDisableBiometrics).toHaveBeenCalled());
+      expect(screen.getByTestId('biometric-status')).toHaveTextContent(
+        'Biometric unlock disabled.'
+      );
+    } finally {
+      mockBiometricAvailable = false;
+    }
+  });
+
+  it('renders the biometric row as a switch reflecting availability', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('biometric-toggle-button')).toBeTruthy();
+    });
+    expect(screen.getByTestId('biometric-toggle-button').props.value).toBe(false);
+
+    mockBiometricAvailable = true;
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('biometric-toggle-button').props.value).toBe(true);
+      });
+    } finally {
+      mockBiometricAvailable = false;
+    }
   });
 
   it('falls back to providerData displayName when user.displayName is null', async () => {
@@ -129,36 +289,6 @@ describe('ProfileScreen - Rendering Tests', () => {
     await waitFor(() => {
       expect(screen.getByText('Provider Name')).toBeTruthy();
     });
-  });
-
-  it('renders login view for anonymous user', async () => {
-    const anonymousUser = { uid: 'anon-123', isAnonymous: true, displayName: null };
-    renderProfileScreen({ user: anonymousUser });
-
-    await waitFor(() => {
-      expect(screen.queryByText('Backup Old')).toBeNull();
-      expect(screen.queryByText('Log Out')).toBeNull();
-    });
-  });
-
-  it('logs out when Log Out is pressed', async () => {
-    const mockSignOut = jest.fn().mockResolvedValue(undefined);
-    (auth as unknown as jest.Mock).mockReturnValue({
-      currentUser: mockUser,
-      signOut: mockSignOut,
-    });
-
-    renderProfileScreen({ user: mockUser });
-
-    await waitFor(() => {
-      expect(screen.getByText('Log Out')).toBeTruthy();
-    });
-
-    await act(async () => {
-      fireEvent.press(screen.getByText('Log Out'));
-    });
-
-    expect(mockSignOut).toHaveBeenCalled();
   });
 
   it('shows delete account confirmation modal and accepts', async () => {
@@ -196,7 +326,7 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
 
     await waitFor(() => {
-      expect(deleteItems).toHaveBeenCalledWith(mockUser.uid);
+      expect(deleteVaultItems).toHaveBeenCalledWith(mockUser.uid);
       expect(mockGetIdToken).toHaveBeenCalledWith(true);
       expect(mockDelete).toHaveBeenCalled();
     });
@@ -389,28 +519,6 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
   });
 
-  it('hides export section after logout', async () => {
-    const mockSignOut = jest.fn().mockResolvedValue(undefined);
-    (auth as unknown as jest.Mock).mockReturnValue({
-      currentUser: mockUser,
-      signOut: mockSignOut,
-    });
-
-    renderProfileScreen({ user: mockUser });
-
-    await waitFor(() => {
-      expect(screen.getByText('Backup Old')).toBeTruthy();
-    });
-
-    await act(async () => {
-      fireEvent.press(screen.getByText('Log Out'));
-    });
-
-    await waitFor(() => {
-      expect(screen.queryByText('Backup Old')).toBeNull();
-    });
-  });
-
   it('renders Backup Old for a logged-in user', async () => {
     renderProfileScreen({ user: mockUser });
 
@@ -420,13 +528,45 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
   });
 
-  it('does not render Backup Old for an anonymous user', async () => {
-    const anonymousUser = { uid: 'anon-123', isAnonymous: true, displayName: null };
-    renderProfileScreen({ user: anonymousUser });
+  it('hides the Export section once migration reports no pending items', async () => {
+    mockMigrationReport = {
+      legacyTotal: 2,
+      migrated: 2,
+      quarantined: 0,
+      pending: 0,
+      quarantinedItems: [],
+    };
+    try {
+      renderProfileScreen({ user: mockUser });
 
-    await waitFor(() => {
-      expect(screen.queryByText('Backup Old')).toBeNull();
-    });
+      await waitFor(() => {
+        expect(screen.queryByText('Export')).toBeNull();
+        expect(screen.queryByText('Backup Old')).toBeNull();
+        expect(screen.queryByTestId('export-status')).toBeNull();
+      });
+      expect(exportItemsToCsv).not.toHaveBeenCalled();
+    } finally {
+      mockMigrationReport = null;
+    }
+  });
+
+  it('keeps the Export section while migration still has pending items', async () => {
+    mockMigrationReport = {
+      legacyTotal: 2,
+      migrated: 1,
+      quarantined: 0,
+      pending: 1,
+      quarantinedItems: [],
+    };
+    try {
+      renderProfileScreen({ user: mockUser });
+
+      await waitFor(() => {
+        expect(screen.getByText('Backup Old')).toBeTruthy();
+      });
+    } finally {
+      mockMigrationReport = null;
+    }
   });
 
   it('shows the export warning modal and exports nothing when No is pressed', async () => {
@@ -485,7 +625,7 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
 
     await waitFor(() => {
-      expect(exportItemsToCsv).toHaveBeenCalledWith(mockUser.uid);
+      expect(exportItemsToCsv).toHaveBeenCalledWith(mockUser.uid, mockVaultKey);
       expect(screen.getByTestId('export-status')).toHaveTextContent(
         'Exported 3 items to alist-export-2026-11-25-10-20-30.csv'
       );
@@ -521,5 +661,295 @@ describe('ProfileScreen - Rendering Tests', () => {
     await waitFor(() => {
       expect(screen.getByTestId('export-status')).toHaveTextContent('Export failed');
     });
+  });
+
+  it('renders the Import row for a signed-in user with an unlocked vault', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByText('Import')).toBeTruthy();
+      expect(screen.getByTestId('import-button')).toBeTruthy();
+    });
+  });
+
+  it('imports nothing when the picker is cancelled', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: true,
+      assets: null,
+    });
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('import-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/choose a CSV file to import/)).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/will override existing values/)).toBeNull();
+    });
+    expect(previewCsvImport).not.toHaveBeenCalled();
+    expect(importCsvItems).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockSuspendAutoLock).toHaveBeenCalled());
+    await waitFor(() => expect(mockResumeAutoLock).toHaveBeenCalled());
+  });
+
+  it('shows the pre-import report and writes only after it is confirmed', async () => {
+    const preview = {
+      rows: [{ name: 'email', value: 'email-secret', line: 2 }],
+      malformedLines: [3],
+      newCount: 1,
+      updateCount: 0,
+    };
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///import.csv', name: 'alist-export.csv' }],
+    });
+    (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue(
+      'key,value\nemail,email-secret\n'
+    );
+    (previewCsvImport as jest.Mock).mockResolvedValue(preview);
+    (importCsvItems as jest.Mock).mockResolvedValue({
+      created: 1,
+      updated: 0,
+      failed: 0,
+      imported: 1,
+      malformedLines: [3],
+    });
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('import-button'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/will override existing values/)).toBeTruthy();
+      expect(screen.getByText(/1 malformed row.*skipped/)).toBeTruthy();
+    });
+    expect(importCsvItems).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('import-status')).toHaveTextContent('Imported 1 item');
+      expect(screen.getByTestId('import-status')).toHaveTextContent('1 new, 0 updated');
+    });
+    expect(importCsvItems).toHaveBeenCalledWith(
+      mockUser.uid,
+      mockVaultKey,
+      preview.rows,
+      preview.malformedLines
+    );
+    expect(mockSuspendAutoLock).toHaveBeenCalled();
+    expect(mockResumeAutoLock).toHaveBeenCalled();
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledWith({
+      type: ['text/csv', 'text/comma-separated-values'],
+      copyToCacheDirectory: false,
+    });
+    expect(FileSystem.readAsStringAsync).toHaveBeenCalledWith('file:///import.csv');
+  });
+
+  it('shows an error and writes nothing when the file cannot be parsed', async () => {
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///import.csv', name: 'alist-export.csv' }],
+    });
+    (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue('key,value\n"unclosed\n');
+    const parseError = new Error('CSV must start with a key,value header');
+    parseError.name = 'CsvParseError';
+    (previewCsvImport as jest.Mock).mockRejectedValue(parseError);
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('import-button'));
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('import-status')).toHaveTextContent('Import failed');
+    });
+    expect(importCsvItems).not.toHaveBeenCalled();
+  });
+
+  it('renders recovery and change-password rows, reflecting recovery setup', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-button')).toBeTruthy();
+      expect(screen.getByTestId('change-password-button')).toBeTruthy();
+    });
+    expect(screen.getByText('Not set up')).toBeTruthy();
+
+    mockRecoveryEnabled = true;
+    try {
+      renderProfileScreen({ user: mockUser });
+      await waitFor(() => {
+        expect(screen.getByText('Set up')).toBeTruthy();
+      });
+    } finally {
+      mockRecoveryEnabled = false;
+    }
+  });
+
+  it('generates a recovery key, copies it on tap, and dismisses on button tap', async () => {
+    const display = 'AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN-PPPP';
+    mockEnableRecoveryKey.mockResolvedValue(display);
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('recovery-key-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-modal')).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('generate-recovery-key-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-display')).toHaveTextContent('AAAA-BBBB-CCCC');
+    });
+    expect(mockEnableRecoveryKey).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('recovery-key-acknowledge-button').props.disabled).toBeFalsy();
+    fireEvent.press(screen.getByTestId('recovery-key-copy-button'));
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(display);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('recovery-key-acknowledge-button'));
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('recovery-key-modal')).toBeNull();
+      expect(screen.getByTestId('recovery-status')).toHaveTextContent('Recovery key set up');
+    });
+  });
+
+  it('shows an error and keeps the recovery modal open when generation fails', async () => {
+    mockEnableRecoveryKey.mockRejectedValue(new Error('The vault must be unlocked.'));
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('recovery-key-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('generate-recovery-key-button')).toBeTruthy();
+    });
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('generate-recovery-key-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-modal-error')).toHaveTextContent(
+        'The vault must be unlocked.'
+      );
+    });
+    expect(screen.getByTestId('recovery-key-modal')).toBeTruthy();
+  });
+
+  it('changes the master password without a recovery re-issue', async () => {
+    mockChangeMasterPassword.mockResolvedValue(null);
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-modal')).toBeTruthy();
+    });
+    fireEvent.changeText(screen.getByTestId('new-password-input'), 'New Password 2!');
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'New Password 2!');
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-submit-button'));
+    });
+    await waitFor(() => {
+      expect(mockChangeMasterPassword).toHaveBeenCalledWith('New Password 2!');
+      expect(screen.queryByTestId('change-password-modal')).toBeNull();
+      expect(screen.getByTestId('password-change-status')).toHaveTextContent(
+        'Master password changed.'
+      );
+    });
+  });
+
+  it('shows the re-issued recovery key after a password change and dismisses on button tap', async () => {
+    const display = 'AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH-JJJJ-KKKK-MMMM-NNNN-PPPP';
+    mockChangeMasterPassword.mockResolvedValue(display);
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-modal')).toBeTruthy();
+    });
+    fireEvent.changeText(screen.getByTestId('new-password-input'), 'New Password 2!');
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'New Password 2!');
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-submit-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('recovery-key-display')).toHaveTextContent('AAAA-BBBB-CCCC');
+    });
+    fireEvent.press(screen.getByTestId('recovery-key-copy-button'));
+    expect(Clipboard.setStringAsync).toHaveBeenCalledWith(display);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('recovery-key-acknowledge-button'));
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('change-password-modal')).toBeNull();
+      expect(screen.getByTestId('password-change-status')).toHaveTextContent('re-issued');
+    });
+  });
+
+  it('shows and hides each password field in the change-password modal independently', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-modal')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('current-password-input')).toBeNull();
+    expect(screen.getByTestId('new-password-input').props.secureTextEntry).toBe(true);
+    fireEvent.press(screen.getByTestId('new-password-input-visibility-toggle'));
+    expect(screen.getByTestId('new-password-input').props.secureTextEntry).toBe(false);
+    expect(screen.queryByTestId('toggle-password-visibility')).toBeNull();
+  });
+
+  it('disables change-password submit for a weak or mismatched new password and shows a change error', async () => {
+    mockChangeMasterPassword.mockRejectedValue(new Error('The vault could not be unlocked.'));
+    renderProfileScreen({ user: mockUser });
+
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-modal')).toBeTruthy();
+    });
+    fireEvent.changeText(screen.getByTestId('new-password-input'), 'weak');
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'weak');
+    expect(screen.getByTestId('change-password-submit-button')).toBeDisabled();
+
+    fireEvent.changeText(screen.getByTestId('new-password-input'), 'New Password 2!');
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'Different 2!');
+    expect(screen.getByTestId('change-password-submit-button')).toBeDisabled();
+    expect(screen.getByTestId('password-mismatch-error')).toBeTruthy();
+
+    fireEvent.changeText(screen.getByTestId('confirm-new-password-input'), 'New Password 2!');
+    expect(screen.getByTestId('change-password-submit-button')).not.toBeDisabled();
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('change-password-submit-button'));
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('change-password-error')).toHaveTextContent(
+        'The vault could not be unlocked.'
+      );
+    });
+    expect(screen.getByTestId('change-password-modal')).toBeTruthy();
   });
 });

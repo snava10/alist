@@ -3,6 +3,12 @@ appId: com.acorn.alist
 - launchApp:
     appId: com.acorn.alist
     clearState: true
+# The development build opens on the dev-server home screen after a
+# cold start; wait for its content before tapping the server row, or
+# the tap runs against an empty hierarchy and the bundle never loads.
+- extendedWaitUntil:
+    visible: "DEVELOPMENT SERVERS"
+    timeout: 60000
 - tapOn:
     text: ".*:8081"
     optional: true
@@ -28,6 +34,14 @@ appId: com.acorn.alist
 - hideKeyboard
 - tapOn: "Sign in with email"
 - extendedWaitUntil:
+    visible: "Your vault is locked.*"
+    timeout: 120000
+- tapOn: "Master password"
+- inputText: "TestVault123!"
+- hideKeyboard
+- tapOn:
+    text: "^Unlock$"
+- extendedWaitUntil:
     visible: "Tap.*to add a new item"
     timeout: 120000
 - tapOn: "Add item"
@@ -50,37 +64,6 @@ appId: com.acorn.alist
 - hideKeyboard
 - tapOn: "Save"
 - assertVisible: "Bank login"
-- tapOn: "Profile"
-- assertVisible: "Backup Old"
-- tapOn: "Backup Old"
-- assertVisible: ".*plain text.*"
-- tapOn: "Yes"
-- tapOn: "Documents"
-- tapOn: "Use this folder"
-- tapOn: "Allow"
-# No wait on the export status text here: it does not reliably appear
-# after the folder picker returns, even when the file is written. The
-# file itself in Files, checked below, is the verification; the wait on
-# the file name absorbs any write latency after "Allow".
-- launchApp:
-    appId: com.google.android.documentsui
-- tapOn: "Show roots"
-- extendedWaitUntil:
-    visible: "Recent"
-    timeout: 30000
-- tapOn:
-    text: "Documents"
-    index: 1
-- extendedWaitUntil:
-    visible: "Files from Documents"
-    timeout: 30000
-- tapOn:
-    text: "Documents"
-    index: 2
-- extendedWaitUntil:
-    visible: "Files from Documents"
-    timeout: 30000
-- extendedWaitUntil:
-    visible: 'alist-export-.*\.csv'
-    timeout: 30000
-- assertVisible: 'alist-export-.*\.csv'
+# The legacy export section stays hidden once migration reports no
+# pending items, so this flow ends at item creation. The export code
+# itself is unchanged and still covered by CsvExport unit tests.

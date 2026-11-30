@@ -1,14 +1,16 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import { Platform } from 'react-native';
-import { getAllItems } from '../Storage';
+import { getVaultItems } from '../Storage';
 import { buildCsvContent, exportItemsToCsv } from '../CsvExport';
 import type { AListItem } from '../DataModel';
+import { VAULT_KEY_LENGTH } from '../VaultCrypto';
 
 jest.mock('../Storage', () => ({
-  getAllItems: jest.fn(),
+  getVaultItems: jest.fn(),
 }));
 
-const mockGetAllItems = getAllItems as jest.Mock;
+const mockGetVaultItems = getVaultItems as jest.Mock;
+const VAULT_KEY = new Uint8Array(VAULT_KEY_LENGTH);
 const mockWrite = FileSystem.writeAsStringAsync as jest.Mock;
 const mockSafWrite = FileSystem.StorageAccessFramework.writeAsStringAsync as jest.Mock;
 const mockRequestPermissions = FileSystem.StorageAccessFramework
@@ -64,14 +66,17 @@ describe('exportItemsToCsv', () => {
 
   it('writes the CSV to the document directory on iOS', async () => {
     (Platform as { OS: string }).OS = 'ios';
-    mockGetAllItems.mockResolvedValue([
-      { name: 'email', value: 'secret-one', timestamp: 1, userId: 'u1' },
-      { name: 'bank', value: 'secret-two', timestamp: 2, userId: 'u1' },
-    ]);
+    mockGetVaultItems.mockResolvedValue({
+      items: [
+        { name: 'email', value: 'secret-one', timestamp: 1, userId: 'u1' },
+        { name: 'bank', value: 'secret-two', timestamp: 2, userId: 'u1' },
+      ],
+      quarantined: [],
+    });
 
-    const result = await exportItemsToCsv('u1', FIXED_DATE);
+    const result = await exportItemsToCsv('u1', VAULT_KEY, FIXED_DATE);
 
-    expect(mockGetAllItems).toHaveBeenCalledWith('u1');
+    expect(mockGetVaultItems).toHaveBeenCalledWith('u1', VAULT_KEY);
     expect(result).toEqual({
       fileUri: `file:///documents/${FILE_NAME}`,
       fileName: FILE_NAME,
@@ -86,9 +91,9 @@ describe('exportItemsToCsv', () => {
 
   it('writes a header-only file when there are no items', async () => {
     (Platform as { OS: string }).OS = 'ios';
-    mockGetAllItems.mockResolvedValue([]);
+    mockGetVaultItems.mockResolvedValue({ items: [], quarantined: [] });
 
-    const result = await exportItemsToCsv('u1', FIXED_DATE);
+    const result = await exportItemsToCsv('u1', VAULT_KEY, FIXED_DATE);
 
     expect(result.exportedCount).toBe(0);
     expect(mockWrite).toHaveBeenCalledWith(`file:///documents/${FILE_NAME}`, 'key,value\n');
@@ -100,11 +105,12 @@ describe('exportItemsToCsv', () => {
       granted: true,
       directoryUri: 'content://picked-folder',
     });
-    mockGetAllItems.mockResolvedValue([
-      { name: 'email', value: 'secret-one', timestamp: 1, userId: 'u1' },
-    ]);
+    mockGetVaultItems.mockResolvedValue({
+      items: [{ name: 'email', value: 'secret-one', timestamp: 1, userId: 'u1' }],
+      quarantined: [],
+    });
 
-    const result = await exportItemsToCsv('u1', FIXED_DATE);
+    const result = await exportItemsToCsv('u1', VAULT_KEY, FIXED_DATE);
 
     expect(mockRequestPermissions).toHaveBeenCalled();
     expect(mockCreateFile).toHaveBeenCalledWith(
@@ -127,27 +133,46 @@ describe('exportItemsToCsv', () => {
   it('writes nothing when folder permission is not granted on Android', async () => {
     (Platform as { OS: string }).OS = 'android';
     mockRequestPermissions.mockResolvedValue({ granted: false });
-    mockGetAllItems.mockResolvedValue([
-      { name: 'email', value: 'secret-one', timestamp: 1, userId: 'u1' },
-    ]);
+    mockGetVaultItems.mockResolvedValue({
+      items: [{ name: 'email', value: 'secret-one', timestamp: 1, userId: 'u1' }],
+      quarantined: [],
+    });
 
-    await expect(exportItemsToCsv('u1', FIXED_DATE)).rejects.toThrow(/permission/i);
+    await expect(exportItemsToCsv('u1', VAULT_KEY, FIXED_DATE)).rejects.toThrow(/permission/i);
     expect(mockCreateFile).not.toHaveBeenCalled();
     expect(mockSafWrite).not.toHaveBeenCalled();
     expect(mockWrite).not.toHaveBeenCalled();
   });
 
   it('requires a signed-in user and reads no items without one', async () => {
-    await expect(exportItemsToCsv('', FIXED_DATE)).rejects.toThrow(/signed-in/);
-    expect(mockGetAllItems).not.toHaveBeenCalled();
+    await expect(exportItemsToCsv('', VAULT_KEY, FIXED_DATE)).rejects.toThrow(/signed-in/);
+    expect(mockGetVaultItems).not.toHaveBeenCalled();
     expect(mockWrite).not.toHaveBeenCalled();
   });
 
   it('writes nothing when reading the stored items fails', async () => {
     (Platform as { OS: string }).OS = 'ios';
-    mockGetAllItems.mockRejectedValue(new Error('Failed to decrypt value'));
+    mockGetVaultItems.mockRejectedValue(new Error('The vault is locked'));
 
-    await expect(exportItemsToCsv('u1', FIXED_DATE)).rejects.toThrow('Failed to decrypt value');
+    await expect(exportItemsToCsv('u1', VAULT_KEY, FIXED_DATE)).rejects.toThrow(
+      'The vault is locked'
+    );
     expect(mockWrite).not.toHaveBeenCalled();
+  });
+
+  it('exports the readable vault items and skips quarantined ones', async () => {
+    (Platform as { OS: string }).OS = 'ios';
+    mockGetVaultItems.mockResolvedValue({
+      items: [{ name: 'email', value: 'secret-one', timestamp: 1, userId: 'u1' }],
+      quarantined: [{ legacyDocId: 'bad-id', reason: 'undecryptable', at: 1 }],
+    });
+
+    const result = await exportItemsToCsv('u1', VAULT_KEY, FIXED_DATE);
+
+    expect(result.exportedCount).toBe(1);
+    expect(mockWrite).toHaveBeenCalledWith(
+      `file:///documents/${FILE_NAME}`,
+      'key,value\nemail,secret-one\n'
+    );
   });
 });

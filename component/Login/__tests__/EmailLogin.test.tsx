@@ -84,6 +84,26 @@ describe('EmailLogin', () => {
     expect(screen.getByTestId('email-sign-in-error')).toBeTruthy();
   });
 
+  it('shows and hides the password with the eye icon without changing the typed value', async () => {
+    mockSignInWithEmailAndPassword.mockResolvedValue({ user: { uid: 'user-123' } });
+    render(<EmailLogin callbackFn={mockCallbackFn} />);
+
+    const passwordInput = screen.getByTestId('password-input');
+    expect(passwordInput.props.secureTextEntry).toBe(true);
+    fireEvent.changeText(screen.getByPlaceholderText('Password'), 'TestUser123!');
+    fireEvent.press(screen.getByTestId('password-input-visibility-toggle'));
+    expect(screen.getByTestId('password-input').props.secureTextEntry).toBe(false);
+    expect(screen.getByTestId('eye-outline')).toBeTruthy();
+    fireEvent.changeText(screen.getByPlaceholderText('Email'), 'test@alist.local');
+    await pressSignIn();
+    await waitFor(() => {
+      expect(mockSignInWithEmailAndPassword).toHaveBeenCalledWith(
+        'test@alist.local',
+        'TestUser123!'
+      );
+    });
+  });
+
   it('shows an error and does not call the callback when sign-in fails', async () => {
     mockSignInWithEmailAndPassword.mockRejectedValue(new Error('auth/invalid-credential'));
     render(<EmailLogin callbackFn={mockCallbackFn} />);

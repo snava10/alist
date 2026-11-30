@@ -26,12 +26,13 @@ describe('GlobalStyles', () => {
     expect(globalStyles.button).toHaveProperty('alignItems');
   });
 
-  it('exports modal view styles', () => {
-    expect(globalStyles.modalView).toBeDefined();
+  it('exports drawer sheet styles', () => {
+    expect(globalStyles.drawerSheet).toBeDefined();
   });
 
-  it('exports modal view centered styles', () => {
-    expect(globalStyles.modalViewCentered).toBeDefined();
+  it('exports drawer backdrop and handle styles', () => {
+    expect(globalStyles.drawerBackdrop).toBeDefined();
+    expect(globalStyles.drawerHandle).toBeDefined();
   });
 
   it('exports profile banner container', () => {
@@ -92,9 +93,10 @@ describe('GlobalStyles', () => {
     expect(globalStyles.button).toBeDefined();
   });
 
-  it('all modal styles are defined', () => {
-    expect(globalStyles.modalView).toBeDefined();
-    expect(globalStyles.modalViewCentered).toBeDefined();
+  it('all drawer styles are defined', () => {
+    expect(globalStyles.drawerBackdrop).toBeDefined();
+    expect(globalStyles.drawerSheet).toBeDefined();
+    expect(globalStyles.drawerHandle).toBeDefined();
   });
 
   it('profile styles are accessible', () => {
@@ -114,7 +116,8 @@ describe('GlobalStyles', () => {
 
   it('exports main style properties', () => {
     expect(globalStyles).toHaveProperty('button');
-    expect(globalStyles).toHaveProperty('modalView');
-    expect(globalStyles).toHaveProperty('modalViewCentered');
+    expect(globalStyles).toHaveProperty('drawerBackdrop');
+    expect(globalStyles).toHaveProperty('drawerSheet');
+    expect(globalStyles).toHaveProperty('drawerHandle');
   });
 });

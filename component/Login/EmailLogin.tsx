@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { View, TextInput, Pressable, Text, StyleSheet } from 'react-native';
 import auth from '@react-native-firebase/auth';
 import globalStyles from '../Core/GlobalStyles';
+import PasswordInput from '../PasswordInput';
 
 const VALIDATION_ERROR = 'Enter a valid email and password.';
 const SIGN_IN_ERROR = "Couldn't sign in. Check your email and password and try again.";
@@ -55,14 +56,11 @@ export default function EmailLogin({ callbackFn }: any) {
         keyboardType="email-address"
         editable={!isSigningIn}
       />
-      <TextInput
+      <PasswordInput
         testID="password-input"
         value={password}
         onChangeText={setPassword}
-        style={styles.input}
         placeholder="Password"
-        placeholderTextColor="#6e6e6e"
-        secureTextEntry
         editable={!isSigningIn}
       />
       <Pressable

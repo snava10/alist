@@ -18,13 +18,17 @@ module.exports = {
       statements: 50,
     },
   },
-  testPathIgnorePatterns: ['/node_modules/', '/android/', '/ios/'],
+  testPathIgnorePatterns: ['/node_modules/', '/android/', '/ios/', '/firebase-emulator/'],
   moduleNameMapper: {
     '@expo/vector-icons/Ionicons': '<rootDir>/__mocks__/@expo/vector-icons/Ionicons.js',
     'expo-secure-store': '<rootDir>/__mocks__/expo-secure-store.js',
     'expo-device': '<rootDir>/__mocks__/expo-device.js',
+    'expo-crypto': '<rootDir>/__mocks__/expo-crypto.js',
+    'expo-local-authentication': '<rootDir>/__mocks__/expo-local-authentication.js',
+    'expo-device': '<rootDir>/__mocks__/expo-device.js',
+    'react-native-quick-crypto': '<rootDir>/__mocks__/react-native-quick-crypto.js',
   },
   transformIgnorePatterns: [
-    'node_modules/(?!(react-native|@react-native|@react-navigation|expo|@expo|expo-secure-store|expo-modules-core|react-native-vector-icons|@react-native-firebase)/)',
+    'node_modules/(?!(react-native|@react-native|@react-navigation|expo|@expo|@noble|expo-secure-store|expo-modules-core|react-native-vector-icons|@react-native-firebase)/)',
   ],
 };
