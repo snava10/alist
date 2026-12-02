@@ -1,6 +1,6 @@
 {
   "name": "aguslist",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "type": "module",
   "scripts": {
     "start": "EXPO_PUBLIC_FIREBASE_EMULATOR=true NODE_ENV=development expo start --dev-client",
