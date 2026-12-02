@@ -8,7 +8,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmationModal from './ConfirmationModal';
 import { FirebaseAuthTypes } from '@react-native-firebase/auth';
-import { deleteItems } from './Core/Storage';
+import { backupLocalStorageToFirestore, deleteItems } from './Core/Storage';
 import { exportItemsToCsv } from './Core/CsvExport';
 import analytics from '@react-native-firebase/analytics';
 import { NavigationProp, useNavigation } from '@react-navigation/native';
@@ -26,6 +26,7 @@ export default function ProfileScreen({ route }: any) {
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportStatus, setExportStatus] = useState('');
   const [isExporting, setIsExporting] = useState(false);
+  const [showRestoreFromBackupModal, setShowRestoreFromBackupModal] = useState(false);
 
   const navigation = useNavigation<NavigationType>();
 
@@ -120,6 +121,32 @@ export default function ProfileScreen({ route }: any) {
                   }}
                 >
                   <Text style={globalStyles.button.text.default}>Backup Old</Text>
+                </Pressable>
+              </View>
+            </View>
+            <View
+              style={{
+                flexDirection: 'row',
+                backgroundColor: '#f0f0f0',
+                width: 350,
+                borderRadius: 8,
+                padding: 10,
+                height: 70,
+                alignContent: 'space-between',
+                marginTop: 10,
+              }}
+            >
+              <View style={{ flex: 0.5, justifyContent: 'center' }}>
+                <Text style={globalStyles.profileTextLabel}>Backup</Text>
+              </View>
+              <View style={{ flex: 0.5, justifyContent: 'center' }}>
+                <Pressable
+                  style={[globalStyles.button, globalStyles.button.primary.main]}
+                  onPress={() => {
+                    setShowRestoreFromBackupModal(true);
+                  }}
+                >
+                  <Text style={globalStyles.button.text.default}>Backup Restore</Text>
                 </Pressable>
               </View>
             </View>
@@ -259,6 +286,44 @@ export default function ProfileScreen({ route }: any) {
             setShowExportModal(false);
           }}
           visible={showExportModal}
+        ></ConfirmationModal>
+      ) : (
+        <></>
+      )}
+      {isLoggedIn && showRestoreFromBackupModal ? (
+        <ConfirmationModal
+          message="This will replace all your data with your latest backup. Would you like to proceed"
+          item={null}
+          acceptCallbackFn={async () => {
+            console.log('Restoring from backup');
+            try {
+              const restoredItems = await backupLocalStorageToFirestore();
+              setShowRestoreFromBackupModal(false);
+              await analytics()
+                .logEvent('backup_restore', {
+                  uid: user.uid,
+                  provider: user.providerId,
+                  displayName: user.displayName ?? '',
+                })
+                .catch((_) => console.log('backup log failed'));
+              console.info('Restored ', restoredItems.length, ' items');
+              // This is needed otherwise the items won't show up on the Home screen.
+              setTimeout(
+                () => navigation.navigate('Home', { itemsReload: restoredItems.length }),
+                1000
+              );
+            } catch (e) {
+              console.log('Restore from backup failed', e);
+              setShowRestoreFromBackupModal(false);
+            }
+          }}
+          rejectCallbackFn={() => {
+            setShowRestoreFromBackupModal(false);
+          }}
+          hideModalFn={() => {
+            setShowRestoreFromBackupModal(false);
+          }}
+          visible={showRestoreFromBackupModal}
         ></ConfirmationModal>
       ) : (
         <></>

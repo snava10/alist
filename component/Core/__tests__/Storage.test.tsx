@@ -20,6 +20,8 @@ import { encrypt, generateAndStoreKeys } from '../Security';
 import * as forge from 'node-forge';
 import { MockFirestore } from '../MockFirestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import firestore from '@react-native-firebase/firestore';
+import auth from '@react-native-firebase/auth';
 
 describe('Storage', () => {
   let mockFirestore: MockFirestore;
@@ -59,6 +61,19 @@ describe('Storage', () => {
   }) {
     await mockFirestore.collection('Items').doc(`${item.userId}_${item.name}`).set(item);
   }
+
+  it('creates the Firestore client without connecting to the Firebase emulator', () => {
+    const firestoreMock = firestore as unknown as jest.Mock;
+    const authMock = auth as unknown as jest.Mock;
+
+    resetFirestoreClientForTesting();
+
+    expect(firestoreMock.mock.results).toHaveLength(1);
+    const client = firestoreMock.mock.results[0]!.value as { useEmulator: jest.Mock };
+    expect(client.useEmulator).not.toHaveBeenCalled();
+    expect(authMock).not.toHaveBeenCalled();
+    setFirestoreClientForTesting(mockFirestore);
+  });
 
   it('getItem decrypts encrypted items', async () => {
     await seedItems([

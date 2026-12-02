@@ -42,6 +42,7 @@ jest.mock('../Login/AppleLogin', () => ({
 jest.mock('../Core/Storage', () => ({
   ...jest.requireActual('../Core/Storage'),
   deleteItems: jest.fn().mockResolvedValue(3),
+  backupLocalStorageToFirestore: jest.fn().mockResolvedValue([]),
 }));
 
 jest.mock('../Core/CsvExport', () => ({
@@ -62,7 +63,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import auth from '@react-native-firebase/auth';
-import { deleteItems } from '../Core/Storage';
+import { backupLocalStorageToFirestore, deleteItems } from '../Core/Storage';
 import { exportItemsToCsv } from '../Core/CsvExport';
 import { View, Text } from 'react-native';
 import ProfileScreen from '../ProfileScreen';
@@ -266,14 +267,100 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
   });
 
-  it('does not render a Backup Restore button', async () => {
+  it('renders a Backup Restore button', async () => {
     renderProfileScreen({ user: mockUser });
 
     await waitFor(() => {
       expect(screen.getByText('Backup Old')).toBeTruthy();
     });
+    expect(screen.getByText('Backup')).toBeTruthy();
+    expect(screen.getByText('Backup Restore')).toBeTruthy();
+  });
+
+  it('does not render Backup Restore for an anonymous user', async () => {
+    const anonymousUser = { uid: 'anon-123', isAnonymous: true, displayName: null };
+    renderProfileScreen({ user: anonymousUser });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Log Out')).toBeNull();
+    });
     expect(screen.queryByText('Backup Restore')).toBeNull();
     expect(screen.queryByText('Backup')).toBeNull();
+  });
+
+  it('shows the restore confirmation modal and restores when Yes is pressed', async () => {
+    const restoredItem = {
+      name: 'restored',
+      value: 'secret',
+      timestamp: 1,
+      userId: mockUser.uid,
+      encrypted: true,
+    };
+    (backupLocalStorageToFirestore as jest.Mock).mockResolvedValue([restoredItem]);
+
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByText('Backup Restore')).toBeTruthy();
+    });
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Backup Restore'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/replace all your data with your latest backup/)).toBeTruthy();
+      expect(screen.getByText('Yes')).toBeTruthy();
+    });
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Yes'));
+    });
+
+    await waitFor(() => {
+      expect(backupLocalStorageToFirestore).toHaveBeenCalled();
+      expect(mockLogEvent).toHaveBeenCalledWith(
+        'backup_restore',
+        expect.objectContaining({
+          uid: mockUser.uid,
+          provider: mockUser.providerId,
+        })
+      );
+      expect(screen.queryByText(/replace all your data with your latest backup/)).toBeNull();
+    });
+
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Home')).toBeTruthy();
+    });
+  });
+
+  it('restores nothing when No is pressed in the restore confirmation modal', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByText('Backup Restore')).toBeTruthy();
+    });
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Backup Restore'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Yes')).toBeTruthy();
+    });
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('No'));
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/replace all your data with your latest backup/)).toBeNull();
+    });
+    expect(backupLocalStorageToFirestore).not.toHaveBeenCalled();
   });
 
   it('displays empty string when no displayName available anywhere', async () => {
