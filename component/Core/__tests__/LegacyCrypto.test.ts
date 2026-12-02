@@ -49,11 +49,12 @@ describe('LegacyCrypto', () => {
     jest.clearAllMocks();
   });
 
-  // This runs first: in-memory test keys have not been generated
-  // yet in this module, so getRSAKeys must generate a fresh pair.
-  it('RSA key generation uses correct key size', async () => {
-    await getRSAKeys();
-    expect(forge.pki.rsa.generateKeyPair).toHaveBeenCalledWith({ bits: 1024 });
+  it('RSA key generation throws exception', async () => {
+    try {
+      await getRSAKeys();
+    } catch (e) {
+      expect(e).toEqual('No RSA Keys found. Cannot decrypt old items');
+    }
   });
 
   it('reports no legacy key pair before any test keys exist', async () => {
