@@ -172,7 +172,7 @@ jobs:
     name: "E2E Tests (Maestro)"
     runs-on: ubuntu-latest
     needs: [mutation-test, static-analysis, contract-tests]
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-env
@@ -181,13 +181,13 @@ jobs:
       - name: Run E2E tests on EAS
         run: npx eas-cli@latest workflow:run .eas/workflows/e2e-test-android.yml --non-interactive
 
-  # ── Build (only on master, after all phases pass) ─────────
+  # ── Build (only on master/main, after all phases pass) ────
 
   android-build:
     name: "Build · Android"
     runs-on: ubuntu-latest
     needs: [e2e-test]
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-env

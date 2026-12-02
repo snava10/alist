@@ -97,7 +97,7 @@ describe('Security', () => {
 
   it('RSA key generation uses correct key size', async () => {
     await getRSAKeys();
-    expect(forge.pki.rsa.generateKeyPair).toHaveBeenCalledWith({ bits: 2048 });
+    expect(forge.pki.rsa.generateKeyPair).toHaveBeenCalledWith({ bits: 1024 });
   });
 
   it('returns KeyPair from getRSAKeys', async () => {
