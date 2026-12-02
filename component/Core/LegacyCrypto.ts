@@ -61,13 +61,7 @@ export async function getRSAKeys(): Promise<KeyPair | null> {
       private: privateKey,
     };
   }
-
-  try {
-    return await generateAndStoreKeys();
-  } catch (e) {
-    console.error(`Failed to generate and store RSA keys ${e}`);
-    throw 'Failed to generate and store RSA keys';
-  }
+  throw 'No RSA Keys found. Cannot decrypt old items';
 }
 
 export async function generateAndStoreKeys(testing: boolean = false): Promise<KeyPair> {
