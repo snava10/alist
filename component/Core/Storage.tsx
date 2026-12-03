@@ -6,6 +6,7 @@ import { Platform } from 'react-native';
 import { decrypt, encrypt } from './Security';
 import { validateUserSettings, validateFirestoreItem } from './Contracts';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { File, Paths } from 'expo-file-system';
 
 function isInvalidEncryptedPayloadError(error: unknown): boolean {
   const message = String(error);
@@ -395,4 +396,16 @@ async function maybeDecrypt(item: AListItem): Promise<AListItem> {
 export async function clearLocalAsyncStorage(): Promise<void> {
   const keys = (await AsyncStorage.getAllKeys()).filter((k) => k.startsWith('_ali_'));
   return await AsyncStorage.multiRemove(keys);
+}
+
+export async function exportToCSV(userId: string): Promise<void> {
+  const items = await getItems(userId);
+  const rows = ['Name', 'Value'];
+  for (const it of items) {
+    rows.push(`${it.name},${it.value}`);
+  }
+  const csvRaw = rows.join('\n');
+  const file = new File(Paths.document, 'alist-backup.csv');
+  file.create({ overwrite: true });
+  file.write(csvRaw);
 }
