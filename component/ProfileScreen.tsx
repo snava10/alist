@@ -8,7 +8,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmationModal from './ConfirmationModal';
 import { FirebaseAuthTypes } from '@react-native-firebase/auth';
-import { deleteItems } from './Core/Storage';
+import { deleteItems, exportToCSV } from './Core/Storage';
 import analytics from '@react-native-firebase/analytics';
 import { NavigationProp, useNavigation } from '@react-navigation/native';
 
@@ -23,6 +23,7 @@ export default function ProfileScreen({ route }: any) {
     'Deleting your account will remove your credentials and all backups. The data will still be available in your phone. Do you wish to proceed?'
   );
   const [showRestoreFromBackupModal, setShowRestoreFromBackupModal] = useState(false);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
 
   const navigation = useNavigation<NavigationType>();
 
@@ -44,6 +45,22 @@ export default function ProfileScreen({ route }: any) {
     setIsLoggedIn(user && !user.isAnonymous);
   });
 
+  const handleExportToCSV = async () => {
+    if (!user?.uid) {
+      return;
+    }
+    setExportStatus(null);
+    try {
+      await exportToCSV(user.uid);
+      setExportStatus(
+        'Export complete. Your items were saved to alist-backup.csv in the AgusList folder.'
+      );
+    } catch (error) {
+      console.error('Failed to export items to CSV', error);
+      setExportStatus('Export failed. Please try again.');
+    }
+  };
+
   const displayNameComponent = () => {
     var displayName = user?.displayName;
     if (!displayName && user?.providerData) {
@@ -58,10 +75,7 @@ export default function ProfileScreen({ route }: any) {
 
     return (
       <View
-        style={
-          (globalStyles.profileBannerContainer,
-          [{ flex: 0.2, justifyContent: 'center', alignItems: 'center' }])
-        }
+        style={[globalStyles.profileBannerContainer, { paddingVertical: 16, alignItems: 'center' }]}
       >
         <Text style={{ fontWeight: 'bold', fontSize: 20 }}>{displayName ?? ''}</Text>
         {__DEV__ && user?.uid ? <Text>Debug UID: {user.uid}</Text> : null}
@@ -88,17 +102,23 @@ export default function ProfileScreen({ route }: any) {
         <>
           {displayNameComponent()}
           <View
+            testID="profile-sections"
             style={{
-              flex: 0.8,
-              flexDirection: 'row',
+              flex: 1,
+              width: '100%',
+              flexDirection: 'column',
               justifyContent: 'center',
+              alignItems: 'center',
+              gap: 10,
             }}
           >
             <View
               style={{
                 flexDirection: 'row',
                 backgroundColor: '#f0f0f0',
-                width: 350,
+                width: '100%',
+                maxWidth: 350,
+                alignSelf: 'center',
                 borderRadius: 8,
                 padding: 10,
                 height: 70,
@@ -119,22 +139,53 @@ export default function ProfileScreen({ route }: any) {
                 </Pressable>
               </View>
             </View>
+            <View
+              testID="export-row"
+              style={{
+                flexDirection: 'row',
+                backgroundColor: '#f0f0f0',
+                width: '100%',
+                maxWidth: 350,
+                alignSelf: 'center',
+                borderRadius: 8,
+                padding: 10,
+                height: 70,
+                alignContent: 'space-between',
+              }}
+            >
+              <View style={{ flex: 0.5, justifyContent: 'center' }}>
+                <Text style={globalStyles.profileTextLabel}>Export</Text>
+              </View>
+              <View style={{ flex: 0.5, justifyContent: 'center' }}>
+                <Pressable
+                  style={[globalStyles.button, globalStyles.button.primary.main]}
+                  onPress={handleExportToCSV}
+                >
+                  <Text style={globalStyles.button.text.default}>Export to CSV</Text>
+                </Pressable>
+              </View>
+            </View>
+            {exportStatus ? <Text style={{ textAlign: 'center' }}>{exportStatus}</Text> : null}
           </View>
         </>
       ) : (
         <></>
       )}
       <View
+        testID="profile-auth"
         style={
           isLoggedIn
             ? {
-                flex: 0.2,
-                flexDirection: 'row',
+                width: '100%',
+                alignItems: 'center',
+                paddingVertical: 12,
               }
             : {
-                display: 'flex',
+                flex: 1,
+                width: '100%',
                 alignItems: 'center',
                 justifyContent: 'center',
+                paddingVertical: 12,
               }
         }
       >
@@ -145,6 +196,7 @@ export default function ProfileScreen({ route }: any) {
           }}
           logOutFn={() => {
             setIsLoggedIn(false);
+            setExportStatus(null);
             auth().signOut();
             setUser(null);
           }}

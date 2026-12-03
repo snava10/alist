@@ -6,7 +6,7 @@ import { Platform } from 'react-native';
 import { decrypt, encrypt } from './Security';
 import { validateUserSettings, validateFirestoreItem } from './Contracts';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 
 function isInvalidEncryptedPayloadError(error: unknown): boolean {
   const message = String(error);
@@ -398,6 +398,14 @@ export async function clearLocalAsyncStorage(): Promise<void> {
   return await AsyncStorage.multiRemove(keys);
 }
 
+const EXPORT_FOLDER_NAME = 'AgusList';
+const EXPORT_FILE_NAME = 'alist-backup.csv';
+
+/**
+ * Writes the user's items as CSV to `alist-backup.csv` inside an
+ * `AgusList` folder in the document directory, creating the folder
+ * if it does not exist yet and overwriting a previous export in it.
+ */
 export async function exportToCSV(userId: string): Promise<void> {
   const items = await getItems(userId);
   const rows = ['Name', 'Value'];
@@ -405,7 +413,9 @@ export async function exportToCSV(userId: string): Promise<void> {
     rows.push(`${it.name},${it.value}`);
   }
   const csvRaw = rows.join('\n');
-  const file = new File(Paths.document, 'alist-backup.csv');
+  const directory = new Directory(Paths.document, EXPORT_FOLDER_NAME);
+  directory.create({ idempotent: true });
+  const file = new File(directory, EXPORT_FILE_NAME);
   file.create({ overwrite: true });
   file.write(csvRaw);
 }
