@@ -42,6 +42,7 @@ jest.mock('../Login/AppleLogin', () => ({
 jest.mock('../Core/Storage', () => ({
   ...jest.requireActual('../Core/Storage'),
   deleteItems: jest.fn().mockResolvedValue(3),
+  exportToCSV: jest.fn().mockResolvedValue(undefined),
   restoreFromBackup: jest.fn().mockResolvedValue(5),
 }));
 
@@ -59,7 +60,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import auth from '@react-native-firebase/auth';
-import { deleteItems } from '../Core/Storage';
+import { deleteItems, exportToCSV } from '../Core/Storage';
 import { View, Text } from 'react-native';
 import ProfileScreen from '../ProfileScreen';
 
@@ -460,6 +461,80 @@ describe('ProfileScreen - Rendering Tests', () => {
     await act(() => {
       jest.advanceTimersByTime(1000);
     });
+  });
+
+  it('exports to CSV when the export button is pressed', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByText('Export to CSV')).toBeTruthy();
+    });
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Export to CSV'));
+    });
+
+    await waitFor(() => {
+      expect(exportToCSV).toHaveBeenCalledWith(mockUser.uid);
+      expect(screen.getByText(/Export complete/)).toBeTruthy();
+    });
+  });
+
+  it('shows an error when export to CSV fails', async () => {
+    (exportToCSV as jest.Mock).mockRejectedValueOnce(new Error('export failed'));
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByText('Export to CSV')).toBeTruthy();
+    });
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Export to CSV'));
+    });
+
+    await waitFor(() => {
+      expect(exportToCSV).toHaveBeenCalledWith(mockUser.uid);
+      expect(screen.getByText(/Export failed/)).toBeTruthy();
+    });
+  });
+
+  it('does not show the export button for an anonymous user', async () => {
+    const anonymousUser = { uid: 'anon-123', isAnonymous: true, displayName: null };
+    renderProfileScreen({ user: anonymousUser });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Export to CSV')).toBeNull();
+    });
+  });
+
+  it('centres the backup/export section in the remaining space', async () => {
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByText('Backup Restore')).toBeTruthy();
+    });
+
+    const sectionsStyle = screen.getByTestId('profile-sections').props.style as Record<
+      string,
+      unknown
+    >;
+    expect(sectionsStyle).toMatchObject({ flex: 1, justifyContent: 'center' });
+
+    const exportRowStyle = screen.getByTestId('export-row').props.style as Record<string, unknown>;
+    expect(exportRowStyle).toMatchObject({ width: '100%', maxWidth: 350 });
+    expect(exportRowStyle.width).not.toBe(350);
+  });
+
+  it('centres the auth section when logged out instead of pinning it to the top', async () => {
+    const anonymousUser = { uid: 'anon-123', isAnonymous: true, displayName: null };
+    renderProfileScreen({ user: anonymousUser });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-auth')).toBeTruthy();
+    });
+
+    const authStyle = screen.getByTestId('profile-auth').props.style as Record<string, unknown>;
+    expect(authStyle).toMatchObject({ flex: 1, justifyContent: 'center' });
   });
 
   it('hides backup section after logout', async () => {

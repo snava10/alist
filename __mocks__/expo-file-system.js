@@ -26,6 +26,10 @@ function joinUris(parts) {
     }, '');
 }
 
+function basename(uri) {
+  return uri.replace(/\/+$/, '').split('/').pop() ?? '';
+}
+
 class File {
   constructor(...uris) {
     this.uri = joinUris(uris);
@@ -33,12 +37,33 @@ class File {
     this.write = jest.fn();
     File.instances.push(this);
   }
+
+  get name() {
+    return basename(this.uri);
+  }
 }
 
 File.instances = [];
+
+class Directory {
+  constructor(...uris) {
+    this.uri = joinUris(uris);
+    this.create = jest.fn();
+    this.list = jest.fn(() => []);
+    this.createFile = jest.fn((name) => new File(this, name));
+    Directory.instances.push(this);
+  }
+
+  get name() {
+    return basename(this.uri);
+  }
+}
+
+Directory.instances = [];
+Directory.pickDirectoryAsync = jest.fn(async () => new Directory('file:///mock-picked/'));
 
 const Paths = {
   document: { uri: 'file:///mock-document/' },
 };
 
-module.exports = { File, Paths };
+module.exports = { Directory, File, Paths };
