@@ -5,6 +5,7 @@ import {
   clearLocalAsyncStorage,
   createUserSettings,
   deleteItems,
+  exportToCSV,
   getAllItems,
   getItem,
   getItems,
@@ -19,6 +20,12 @@ import { BackupCadence, MembershipType, type AListItem } from '../DataModel';
 import { encrypt, generateAndStoreKeys } from '../Security';
 import { MockFirestore } from '../MockFirestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { File } from 'expo-file-system';
+
+type MockFileInstance = { uri: string; create: jest.Mock; write: jest.Mock };
+
+// Recorded by __mocks__/expo-file-system.js for every File constructed.
+const mockFileInstances = (File as unknown as { instances: MockFileInstance[] }).instances;
 
 describe('Storage', () => {
   let mockFirestore: MockFirestore;
@@ -264,6 +271,34 @@ describe('Storage', () => {
     await clearLocalAsyncStorage();
     expect(AsyncStorage.getAllKeys).toHaveBeenCalled();
     expect(multiRemoveMock).toHaveBeenLastCalledWith(['_ali_secret', '_ali_plain']);
+  });
+
+  describe('exportToCSV', () => {
+    beforeEach(() => {
+      mockFileInstances.length = 0;
+    });
+
+    it('writes the decrypted items as CSV to alist.csv in the document directory', async () => {
+      await seedItems([
+        { name: 'item1', value: 'one', timestamp: 1, encrypted: false, userId: 'u1' },
+      ]);
+
+      await exportToCSV('u1');
+
+      expect(mockFileInstances).toHaveLength(1);
+      const file = mockFileInstances[0];
+      expect(file?.uri).toBe('file:///mock-document/alist.csv');
+      expect(file?.create).toHaveBeenCalledWith({ overwrite: true });
+      // csvRaw as built by exportToCSV: ['Name', 'Value'] joined with '\n'.
+      expect(file?.write).toHaveBeenCalledWith('Name\nValue\nitem1,one');
+    });
+
+    it('writes only the header when the user has no items', async () => {
+      await exportToCSV('u1');
+
+      expect(mockFileInstances).toHaveLength(1);
+      expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name\nValue');
+    });
   });
 
   describe('Searching', () => {
