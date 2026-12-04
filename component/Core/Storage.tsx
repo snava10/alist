@@ -3,7 +3,7 @@ import firestore from '@react-native-firebase/firestore';
 import { EXPO_PUBLIC_FIREBASE_EMULATOR } from '@env';
 import auth from '@react-native-firebase/auth';
 import { Platform } from 'react-native';
-import { decrypt, encrypt } from './Security';
+import { decodeBase64, decrypt, encrypt } from './Security';
 import { validateUserSettings, validateFirestoreItem } from './Contracts';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, Paths } from 'expo-file-system';
@@ -140,6 +140,14 @@ async function mapFirestoreDataToItem(data: FirestoreDocData): Promise<AListItem
       } else {
         throw error;
       }
+    }
+  } else {
+    try {
+      item.value = decodeBase64(item.value);
+    } catch {
+      console.warn(
+        `Skipping base64 decode for item "${item.name}" because payload is not valid UTF-8 text.`
+      );
     }
   }
 

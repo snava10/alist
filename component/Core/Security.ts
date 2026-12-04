@@ -29,6 +29,16 @@ export async function encrypt(value: string): Promise<string> {
   }
 }
 
+/**
+ * Decodes a legacy value stored as plain base64-encoded UTF-8 text.
+ * Unlike {@link decrypt}, this performs no RSA decryption: the decoded
+ * bytes are the plaintext itself.
+ */
+export function decodeBase64(value: string): string {
+  const padded = value + '='.repeat((4 - (value.length % 4)) % 4);
+  return forge.util.decodeUtf8(forge.util.decode64(padded));
+}
+
 export async function decrypt(hash: string): Promise<string> {
   try {
     const keyPair = await getRSAKeys();

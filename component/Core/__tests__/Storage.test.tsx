@@ -72,6 +72,88 @@ describe('Storage', () => {
     });
   });
 
+  it('getItem decodes legacy base64 items without an encrypted flag', async () => {
+    await mockFirestore
+      .collection('Items')
+      .doc('u1_legacy')
+      .set({
+        name: 'legacy',
+        value: Buffer.from('plain-value').toString('base64'),
+        timestamp: 1,
+        userId: 'u1',
+      });
+
+    const result = await getItem('legacy', 'u1');
+
+    expect(result).toEqual({
+      name: 'legacy',
+      value: 'plain-value',
+      timestamp: 1,
+      userId: 'u1',
+    });
+  });
+
+  it('getItem decodes legacy base64 items flagged encrypted:false', async () => {
+    await mockFirestore
+      .collection('Items')
+      .doc('u1_legacy')
+      .set({
+        name: 'legacy',
+        value: Buffer.from('plain-value').toString('base64'),
+        timestamp: 1,
+        userId: 'u1',
+        encrypted: false,
+      });
+
+    const result = await getItem('legacy', 'u1');
+
+    expect(result).toEqual({
+      name: 'legacy',
+      value: 'plain-value',
+      timestamp: 1,
+      userId: 'u1',
+      encrypted: false,
+    });
+  });
+
+  it('getAllItems decodes unpadded base64 and unicode legacy values', async () => {
+    await mockFirestore
+      .collection('Items')
+      .doc('u1_unpadded')
+      .set({
+        name: 'unpadded',
+        value: Buffer.from('abc123').toString('base64'),
+        timestamp: 1,
+        userId: 'u1',
+      });
+    await mockFirestore
+      .collection('Items')
+      .doc('u1_unicode')
+      .set({
+        name: 'unicode',
+        value: Buffer.from('café mañana').toString('base64'),
+        timestamp: 2,
+        userId: 'u1',
+      });
+
+    const items = await getAllItems('u1');
+
+    expect(items.map((item) => item.value).sort()).toEqual(['abc123', 'café mañana']);
+  });
+
+  it('getItem keeps the raw value when a legacy payload is not valid UTF-8', async () => {
+    await mockFirestore.collection('Items').doc('u1_bad').set({
+      name: 'bad',
+      value: 'gA==',
+      timestamp: 1,
+      userId: 'u1',
+    });
+
+    const result = await getItem('bad', 'u1');
+
+    expect(result?.value).toBe('gA==');
+  });
+
   it('returns null when an item does not exist', async () => {
     await expect(getItem('missing', 'u1')).resolves.toBeNull();
   });
