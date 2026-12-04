@@ -16,14 +16,12 @@ function resolveUri(part) {
 }
 
 function joinUris(parts) {
-  return parts
-    .map(resolveUri)
-    .reduce((acc, part) => {
-      if (!acc) {
-        return part;
-      }
-      return `${acc.replace(/\/+$/, '')}/${part.replace(/^\/+/, '')}`;
-    }, '');
+  return parts.map(resolveUri).reduce((acc, part) => {
+    if (!acc) {
+      return part;
+    }
+    return `${acc.replace(/\/+$/, '')}/${part.replace(/^\/+/, '')}`;
+  }, '');
 }
 
 function basename(uri) {
