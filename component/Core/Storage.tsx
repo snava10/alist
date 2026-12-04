@@ -460,7 +460,7 @@ function createExportFile(directory: Directory): File {
  */
 export async function exportToCSV(userId: string): Promise<string | null> {
   const items = await getItems(userId);
-  const rows = ['Name', 'Value'];
+  const rows = ['Name,Value'];
   for (const it of items) {
     rows.push(`${it.name},${it.value}`);
   }
