@@ -2,9 +2,11 @@
 //
 // The real module needs native code and its source is not transformed by
 // Jest, so tests use this mock instead (see moduleNameMapper in
-// jest.config.cjs). It records every File created, with jest.fn() create/write
-// methods, so tests can assert on the file written. Tests read the recorded
-// files via `File.instances` (see Storage.test.tsx).
+// jest.config.cjs). It records every File whose create() is called, with
+// jest.fn() create/write methods, so tests can assert on the file written.
+// Constructing a File (for example to check whether it exists) does not
+// record it. Tests read the recorded files via `File.instances`
+// (see Storage.test.tsx).
 function resolveUri(part) {
   if (typeof part === 'string') {
     return part;
@@ -28,12 +30,26 @@ function basename(uri) {
   return uri.replace(/\/+$/, '').split('/').pop() ?? '';
 }
 
+// URIs of files created through this mock, simulating files that exist
+// on disk. A File constructed for a created URI reports exists: true, so
+// code that picks a non-existing filename can be tested. Tests reset it
+// with File.clearCreatedFiles() between cases.
+const createdUris = new Set();
+
 class File {
   constructor(...uris) {
     this.uri = joinUris(uris);
-    this.create = jest.fn();
+    this.create = jest.fn(() => {
+      createdUris.add(this.uri);
+      if (!File.instances.includes(this)) {
+        File.instances.push(this);
+      }
+    });
     this.write = jest.fn();
-    File.instances.push(this);
+  }
+
+  get exists() {
+    return createdUris.has(this.uri);
   }
 
   get name() {
@@ -42,6 +58,9 @@ class File {
 }
 
 File.instances = [];
+File.clearCreatedFiles = () => {
+  createdUris.clear();
+};
 
 class Directory {
   constructor(...uris) {

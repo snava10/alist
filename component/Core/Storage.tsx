@@ -6,7 +6,7 @@ import { Platform } from 'react-native';
 import { decodeBase64, decrypt, encrypt } from './Security';
 import { validateUserSettings, validateFirestoreItem } from './Contracts';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Directory, File, Paths } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 
 function isInvalidEncryptedPayloadError(error: unknown): boolean {
   const message = String(error);
@@ -136,6 +136,11 @@ async function mapFirestoreDataToItem(data: FirestoreDocData): Promise<AListItem
         console.warn(
           `Skipping decrypt for item "${item.name}" because payload is not valid encrypted text.`
         );
+        try {
+          item.value = decodeBase64(item.value);
+        } catch {
+          // Keep the raw value.
+        }
         item.encrypted = false;
       } else {
         throw error;
@@ -390,7 +395,11 @@ async function maybeDecrypt(item: AListItem): Promise<AListItem> {
         console.warn(
           `Skipping local decrypt for item "${item.name}" because payload is not valid encrypted text.`
         );
-        return { ...item, encrypted: false };
+        try {
+          return { ...item, value: decodeBase64(item.value), encrypted: false };
+        } catch {
+          return { ...item, encrypted: false };
+        }
       }
       throw error;
     }
@@ -406,14 +415,27 @@ export async function clearLocalAsyncStorage(): Promise<void> {
   return await AsyncStorage.multiRemove(keys);
 }
 
-const EXPORT_FOLDER_NAME = 'AgusList';
 const EXPORT_FILE_NAME = 'alist-backup.csv';
+const EXPORT_FILE_BASE_NAME = 'alist-backup';
+
+function buildExportFileName(suffix: number): string {
+  return suffix === 0 ? EXPORT_FILE_NAME : `${EXPORT_FILE_BASE_NAME}-${suffix}.csv`;
+}
 
 /**
- * Writes the user's items as CSV to `alist-backup.csv` inside an
- * `AgusList` folder in the document directory, creating the folder
- * if it does not exist yet and overwriting a previous export in it.
+ * Picks a file in the document directory that does not exist yet, so a
+ * repeat export never overwrites an earlier one.
  */
+function resolveExportFile(): File {
+  let suffix = 0;
+  let file = new File(Paths.document, buildExportFileName(suffix));
+  while (file.exists) {
+    suffix += 1;
+    file = new File(Paths.document, buildExportFileName(suffix));
+  }
+  return file;
+}
+
 export async function exportToCSV(userId: string): Promise<void> {
   const items = await getItems(userId);
   const rows = ['Name', 'Value'];
@@ -421,9 +443,7 @@ export async function exportToCSV(userId: string): Promise<void> {
     rows.push(`${it.name},${it.value}`);
   }
   const csvRaw = rows.join('\n');
-  const directory = new Directory(Paths.document, EXPORT_FOLDER_NAME);
-  directory.create({ idempotent: true });
-  const file = new File(directory, EXPORT_FILE_NAME);
-  file.create({ overwrite: true });
+  const file = resolveExportFile();
+  file.create();
   file.write(csvRaw);
 }
