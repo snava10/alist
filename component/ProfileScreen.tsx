@@ -52,9 +52,7 @@ export default function ProfileScreen({ route }: any) {
     setExportStatus(null);
     try {
       await exportToCSV(user.uid);
-      setExportStatus(
-        'Export complete. Your items were saved to alist-backup.csv in the AgusList folder.'
-      );
+      setExportStatus('Export complete. Your items were saved to the Documents folder.');
     } catch (error) {
       console.error('Failed to export items to CSV', error);
       setExportStatus('Export failed. Please try again.');
