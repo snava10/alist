@@ -6,7 +6,7 @@ import { Platform } from 'react-native';
 import { decodeBase64, decrypt, encrypt } from './Security';
 import { validateUserSettings, validateFirestoreItem } from './Contracts';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File } from 'expo-file-system';
 
 function isInvalidEncryptedPayloadError(error: unknown): boolean {
   const message = String(error);
@@ -423,27 +423,58 @@ function buildExportFileName(suffix: number): string {
 }
 
 /**
- * Picks a file in the document directory that does not exist yet, so a
- * repeat export never overwrites an earlier one.
+ * Whether the error is the user cancelling the folder picker. Android and
+ * iOS both report cancellation with a message containing "cancelled".
  */
-function resolveExportFile(): File {
-  let suffix = 0;
-  let file = new File(Paths.document, buildExportFileName(suffix));
-  while (file.exists) {
-    suffix += 1;
-    file = new File(Paths.document, buildExportFileName(suffix));
-  }
-  return file;
+function isPickerCancelledError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.toLowerCase().includes('cancelled');
 }
 
-export async function exportToCSV(userId: string): Promise<void> {
+/**
+ * Creates a file in the picked directory with a name that does not exist
+ * there yet, so a repeat export never overwrites an earlier one.
+ * `createFile` creates the file (also for SAF content:// folders, where
+ * `File.create()` throws), so the caller must not call `create()` on it.
+ */
+function createExportFile(directory: Directory): File {
+  const existingNames = new Set(directory.list().map((entry) => entry.name));
+  let suffix = 0;
+  let fileName = buildExportFileName(suffix);
+  while (existingNames.has(fileName)) {
+    suffix += 1;
+    fileName = buildExportFileName(suffix);
+  }
+  return directory.createFile(fileName, 'text/csv');
+}
+
+/**
+ * Writes the user's items as CSV to a file in the folder the user picks
+ * with the system folder picker, so the file lands somewhere the user can
+ * actually find it instead of app-private storage. Values are the decoded
+ * or decrypted plaintext returned by {@link getItems}, never the stored
+ * base64-encoded or encrypted payloads.
+ *
+ * @returns The URI of the file written, or `null` when the user cancels
+ * the folder picker without choosing a folder.
+ */
+export async function exportToCSV(userId: string): Promise<string | null> {
   const items = await getItems(userId);
   const rows = ['Name', 'Value'];
   for (const it of items) {
     rows.push(`${it.name},${it.value}`);
   }
   const csvRaw = rows.join('\n');
-  const file = resolveExportFile();
-  file.create();
+  let directory: Directory;
+  try {
+    directory = await Directory.pickDirectoryAsync();
+  } catch (error) {
+    if (isPickerCancelledError(error)) {
+      return null;
+    }
+    throw error;
+  }
+  const file = createExportFile(directory);
   file.write(csvRaw);
+  return file.uri;
 }
