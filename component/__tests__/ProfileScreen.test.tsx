@@ -480,6 +480,24 @@ describe('ProfileScreen - Rendering Tests', () => {
     });
   });
 
+  it('shows cancellation when the folder picker is cancelled', async () => {
+    (exportToCSV as jest.Mock).mockResolvedValueOnce(null);
+    renderProfileScreen({ user: mockUser });
+
+    await waitFor(() => {
+      expect(screen.getByText('Export to CSV')).toBeTruthy();
+    });
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Export to CSV'));
+    });
+
+    await waitFor(() => {
+      expect(exportToCSV).toHaveBeenCalledWith(mockUser.uid);
+      expect(screen.getByText(/Export cancelled/)).toBeTruthy();
+    });
+  });
+
   it('shows an error when export to CSV fails', async () => {
     (exportToCSV as jest.Mock).mockRejectedValueOnce(new Error('export failed'));
     renderProfileScreen({ user: mockUser });

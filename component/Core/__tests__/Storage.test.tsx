@@ -30,7 +30,12 @@ const clearMockCreatedFiles = (File as unknown as { clearCreatedFiles: () => voi
 // Recorded by __mocks__/expo-file-system.js for every File constructed.
 const mockFileInstances = (File as unknown as { instances: MockFileInstance[] }).instances;
 
-type MockDirectoryInstance = { uri: string; create: jest.Mock };
+type MockDirectoryInstance = {
+  uri: string;
+  create: jest.Mock;
+  createFile: jest.Mock;
+  list: jest.Mock;
+};
 
 // Recorded by __mocks__/expo-file-system.js for every Directory constructed.
 const mockDirectoryInstances = (Directory as unknown as { instances: MockDirectoryInstance[] })
@@ -372,7 +377,7 @@ describe('Storage', () => {
       clearMockCreatedFiles();
     });
 
-    it('writes decrypted plaintext for RSA-encrypted items to the document directory without asking', async () => {
+    it('writes decrypted plaintext for RSA-encrypted items to the folder the user picks', async () => {
       const encryptedValue = await encrypt('secret-value');
       await mockFirestore.collection('Items').doc('u1_secret').set({
         name: 'secret',
@@ -382,14 +387,21 @@ describe('Storage', () => {
         encrypted: true,
       });
 
-      await exportToCSV('u1');
+      const uri = await exportToCSV('u1');
 
-      expect(mockPickDirectoryAsync).not.toHaveBeenCalled();
-      expect(mockDirectoryInstances).toHaveLength(0);
+      expect(mockPickDirectoryAsync).toHaveBeenCalledTimes(1);
+      expect(mockPickDirectoryAsync).toHaveBeenCalledWith();
+      expect(uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances).toHaveLength(1);
       const file = mockFileInstances[0];
-      expect(file?.uri).toBe('file:///mock-document/alist-backup.csv');
-      expect(file?.create).toHaveBeenCalledWith();
+      expect(file?.uri).toBe('file:///mock-picked/alist-backup.csv');
+      // createFile() already creates the file, so export must not call
+      // File.create() on it: that throws for SAF (content://) URIs.
+      expect(file?.create).not.toHaveBeenCalled();
+      expect(mockDirectoryInstances[0]?.createFile).toHaveBeenCalledWith(
+        'alist-backup.csv',
+        'text/csv'
+      );
       // csvRaw as built by exportToCSV: ['Name', 'Value'] joined with '\n'.
       expect(file?.write).toHaveBeenCalledWith('Name\nValue\nsecret,secret-value');
       expect(file?.write).not.toHaveBeenCalledWith(expect.stringContaining(encryptedValue));
@@ -406,12 +418,13 @@ describe('Storage', () => {
           userId: 'u1',
         });
 
-      await exportToCSV('u1');
+      const uri = await exportToCSV('u1');
 
-      expect(mockDirectoryInstances).toHaveLength(0);
+      expect(mockPickDirectoryAsync).toHaveBeenCalledTimes(1);
+      expect(uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances).toHaveLength(1);
       const file = mockFileInstances[0];
-      expect(file?.uri).toBe('file:///mock-document/alist-backup.csv');
+      expect(file?.uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(file?.write).toHaveBeenCalledWith('Name\nValue\nlegacy,plain-value');
       expect(file?.write).not.toHaveBeenCalledWith(
         expect.stringContaining(Buffer.from('plain-value').toString('base64'))
@@ -430,9 +443,10 @@ describe('Storage', () => {
           encrypted: false,
         });
 
-      await exportToCSV('u1');
+      const uri = await exportToCSV('u1');
 
-      expect(mockFileInstances[0]?.uri).toBe('file:///mock-document/alist-backup.csv');
+      expect(uri).toBe('file:///mock-picked/alist-backup.csv');
+      expect(mockFileInstances[0]?.uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name\nValue\nlegacy,plain-value');
     });
 
@@ -446,9 +460,10 @@ describe('Storage', () => {
         encrypted: true,
       });
 
-      await exportToCSV('u1');
+      const uri = await exportToCSV('u1');
 
-      expect(mockFileInstances[0]?.uri).toBe('file:///mock-document/alist-backup.csv');
+      expect(uri).toBe('file:///mock-picked/alist-backup.csv');
+      expect(mockFileInstances[0]?.uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name\nValue\nlegacy,plain-value');
       expect(mockFileInstances[0]?.write).not.toHaveBeenCalledWith(
         expect.stringContaining(encodedValue)
@@ -456,34 +471,55 @@ describe('Storage', () => {
     });
 
     it('writes only the header when the user has no items', async () => {
-      await exportToCSV('u1');
+      const uri = await exportToCSV('u1');
 
-      expect(mockDirectoryInstances).toHaveLength(0);
+      expect(uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances).toHaveLength(1);
-      expect(mockFileInstances[0]?.uri).toBe('file:///mock-document/alist-backup.csv');
+      expect(mockFileInstances[0]?.uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name\nValue');
     });
 
-    it('creates another file instead of overwriting the first export', async () => {
+    it('creates another file instead of overwriting the first export in the picked folder', async () => {
       await seedItems([
         { name: 'item1', value: 'one', timestamp: 1, encrypted: false, userId: 'u1' },
       ]);
 
-      await exportToCSV('u1');
-      await exportToCSV('u1');
-      await exportToCSV('u1');
+      const uris = [await exportToCSV('u1'), await exportToCSV('u1'), await exportToCSV('u1')];
 
-      expect(mockFileInstances).toHaveLength(3);
-      expect(mockFileInstances.map((file) => file.uri)).toEqual([
-        'file:///mock-document/alist-backup.csv',
-        'file:///mock-document/alist-backup-1.csv',
-        'file:///mock-document/alist-backup-2.csv',
+      expect(mockPickDirectoryAsync).toHaveBeenCalledTimes(3);
+      expect(uris).toEqual([
+        'file:///mock-picked/alist-backup.csv',
+        'file:///mock-picked/alist-backup-1.csv',
+        'file:///mock-picked/alist-backup-2.csv',
       ]);
+      expect(mockFileInstances).toHaveLength(3);
+      expect(mockFileInstances.map((file) => file.uri)).toEqual(uris);
       for (const file of mockFileInstances) {
-        expect(file.create).toHaveBeenCalledWith();
+        expect(file.create).not.toHaveBeenCalled();
         expect(file.write).toHaveBeenCalledTimes(1);
         expect(file.write).toHaveBeenCalledWith('Name\nValue\nitem1,one');
       }
+    });
+
+    it('returns null and writes nothing when the user cancels the folder picker', async () => {
+      await seedItems([
+        { name: 'item1', value: 'one', timestamp: 1, encrypted: false, userId: 'u1' },
+      ]);
+      mockPickDirectoryAsync.mockRejectedValueOnce(
+        new Error('The file picker was cancelled by the user')
+      );
+
+      const uri = await exportToCSV('u1');
+
+      expect(uri).toBeNull();
+      expect(mockFileInstances).toHaveLength(0);
+    });
+
+    it('rethrows errors other than picker cancellation', async () => {
+      mockPickDirectoryAsync.mockRejectedValueOnce(new Error('picker exploded'));
+
+      await expect(exportToCSV('u1')).rejects.toThrow('picker exploded');
+      expect(mockFileInstances).toHaveLength(0);
     });
   });
 
