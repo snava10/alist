@@ -4,8 +4,9 @@ import { TextInput } from 'react-native';
 import AddItemModal from '../AddItemModal';
 
 jest.mock('../Core/GlobalStyles', () => ({
-  modalViewCentered: {},
-  modalView: {},
+  drawerBackdrop: {},
+  drawerSheet: {},
+  drawerHandle: {},
   button: {
     primary: { main: {} },
     error: { main: {} },

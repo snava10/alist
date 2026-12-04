@@ -1,5 +1,15 @@
 import { z } from 'zod';
-import { BackupCadence, MembershipType, UserSettings } from './DataModel';
+import {
+  BackupCadence,
+  KdfParams,
+  MembershipType,
+  UserSettings,
+  VAULT_ALGORITHM,
+  VAULT_PROFILE_SCHEMA_VERSION,
+  VAULT_SCHEMA_VERSION,
+  VaultItemDocument,
+  VaultProfile,
+} from './DataModel';
 
 /**
  * Firestore data contracts.
@@ -51,7 +61,144 @@ export const LocalItemContract = z
   })
   .strict();
 
+// ── Vault Documents (schema v2) ──
+
+/** Non-empty base64 string. The regex alone also matches the empty string. */
+const base64Field = (label: string) =>
+  z.string().min(1).regex(base64Regex, `${label} must be a valid base64-encoded string`);
+
+/**
+ * Versioned KDF parameters. Version 1 covers only the PBKDF2 fallback;
+ * an Argon2id parameter set is a future version and is rejected until
+ * the Step 3 spike defines it — never accepted on a guess.
+ */
+export const KdfParamsContract: z.ZodType<KdfParams> = z
+  .object({
+    kdf: z.literal('pbkdf2-hmac-sha256'),
+    salt: base64Field('salt'),
+    iterations: z.number().int().positive(),
+    dkLen: z.number().int().positive(),
+    version: z.literal(1),
+  })
+  .strict();
+
+/**
+ * Shape of a document in the "VaultProfiles" collection. Only ciphertext,
+ * wrapped keys, KDF parameters, and a verifier are stored; never a master
+ * password, a cleartext key, or item content. A profile claiming
+ * biometric unlock must carry both wrapped-key fields, and a wrapped
+ * vault key must carry its nonce with it.
+ */
+export const VaultProfileContract = z
+  .object({
+    userId: z.string().min(1),
+    schemaVersion: z.literal(VAULT_PROFILE_SCHEMA_VERSION),
+    kdf: KdfParamsContract,
+    verifier: base64Field('verifier'),
+    wrappedVaultKey: base64Field('wrappedVaultKey').optional(),
+    wrappedVaultKeyNonce: base64Field('wrappedVaultKeyNonce').optional(),
+    biometricEnabled: z.boolean(),
+    biometricWrappedKey: base64Field('biometricWrappedKey').optional(),
+    biometricWrapNonce: base64Field('biometricWrapNonce').optional(),
+    rememberedWrappedKey: base64Field('rememberedWrappedKey').optional(),
+    rememberedWrapNonce: base64Field('rememberedWrapNonce').optional(),
+    recoveryWrappedKey: base64Field('recoveryWrappedKey').optional(),
+    recoveryWrapNonce: base64Field('recoveryWrapNonce').optional(),
+    // Optional on purpose: a remembered copy written before expiry
+    // existed has no field, and rejecting it here would make the
+    // whole profile unreadable. The unlock path treats a missing
+    // expiry as expired.
+    rememberedExpiresAt: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+  .superRefine((profile, ctx) => {
+    const hasWrappedKey = profile.wrappedVaultKey !== undefined;
+    const hasWrappedNonce = profile.wrappedVaultKeyNonce !== undefined;
+    if (hasWrappedKey !== hasWrappedNonce) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['wrappedVaultKeyNonce'],
+        message: 'wrappedVaultKey and wrappedVaultKeyNonce must be present together',
+      });
+    }
+    if (
+      profile.biometricEnabled &&
+      (profile.biometricWrappedKey === undefined || profile.biometricWrapNonce === undefined)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['biometricWrappedKey'],
+        message: 'biometric unlock requires both biometricWrappedKey and biometricWrapNonce',
+      });
+    }
+    const hasRememberedKey = profile.rememberedWrappedKey !== undefined;
+    const hasRememberedNonce = profile.rememberedWrapNonce !== undefined;
+    if (hasRememberedKey !== hasRememberedNonce) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['rememberedWrapNonce'],
+        message: 'rememberedWrappedKey and rememberedWrapNonce must be present together',
+      });
+    }
+    const hasRecoveryKey = profile.recoveryWrappedKey !== undefined;
+    const hasRecoveryNonce = profile.recoveryWrapNonce !== undefined;
+    if (hasRecoveryKey !== hasRecoveryNonce) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['recoveryWrapNonce'],
+        message: 'recoveryWrappedKey and recoveryWrapNonce must be present together',
+      });
+    }
+  });
+
+/** Shape of a document in the "VaultItems" collection (as stored in Firestore) */
+export const VaultItemDocumentContract: z.ZodType<VaultItemDocument> = z
+  .object({
+    id: z.string().uuid(),
+    userId: z.string().min(1),
+    ciphertext: base64Field('ciphertext'),
+    nonce: base64Field('nonce'),
+    wrappedItemKey: base64Field('wrappedItemKey'),
+    wrappedKeyNonce: base64Field('wrappedKeyNonce'),
+    algorithm: z.literal(VAULT_ALGORITHM),
+    schemaVersion: z.literal(VAULT_SCHEMA_VERSION),
+    version: z.number().int().min(1),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+    migratedFrom: z.string().min(1).optional(),
+  })
+  .strict();
+
 // ── Validators ──
+
+export function validateKdfParams(data: unknown): KdfParams {
+  return KdfParamsContract.parse(data);
+}
+
+export function validateVaultProfile(data: unknown): VaultProfile {
+  return VaultProfileContract.parse(data);
+}
+
+export function validateVaultItemDocument(data: unknown): VaultItemDocument {
+  return VaultItemDocumentContract.parse(data);
+}
+
+// ── Decrypted Vault Payload ──
+
+/**
+ * Plaintext payload encrypted inside one vault item: the key and value
+ * together. Validated after AEAD decryption, before any caller sees it.
+ */
+export const VaultItemPayloadContract = z
+  .object({
+    name: z.string().min(1),
+    value: z.string(),
+  })
+  .strict();
+
+export function validateVaultItemPayload(data: unknown): { name: string; value: string } {
+  return VaultItemPayloadContract.parse(data);
+}
 
 export function validateUserSettings(data: unknown): UserSettings {
   return UserSettingsContract.parse(data);
@@ -63,4 +210,48 @@ export function validateFirestoreItem(data: unknown) {
 
 export function validateLocalItem(data: unknown) {
   return LocalItemContract.parse(data);
+}
+
+// ── Legacy items (Step 10 migration) ──────────────────────────────────────
+// Legacy Firestore documents predate the vault. Unlike
+// FirestoreItemContract, the legacy `value` is NOT required to be
+// base64: plaintext legacy values are arbitrary user text, and only
+// RSA-ciphertext values (encrypted === true) must be base64-shaped —
+// the migration job enforces that distinction per item. These
+// contracts are deliberately lenient about the rest: a missing
+// timestamp falls back to now, and unknown fields are stripped,
+// because old documents were written by several app versions and
+// neither gap makes the name/value unreadable. A missing name, a
+// non-string value, or a missing owner (Firestore) is still
+// malformed, never guessed at.
+
+export const LegacyFirestoreItemContract = z.object({
+  name: z.string().min(1),
+  value: z.string(),
+  timestamp: z.number().optional(),
+  userId: z.string().min(1),
+  encrypted: z.boolean().optional(),
+  searchIndex: z.array(z.string()).optional(),
+});
+
+export const LegacyLocalItemContract = z.object({
+  name: z.string().min(1),
+  value: z.string(),
+  timestamp: z.number().optional(),
+  userId: z.string().min(1).optional(),
+  encrypted: z.boolean().optional(),
+  searchIndex: z.array(z.string()).optional(),
+});
+
+export function validateLegacyFirestoreItem(data: unknown) {
+  return LegacyFirestoreItemContract.parse(data);
+}
+
+export function validateLegacyLocalItem(data: unknown) {
+  return LegacyLocalItemContract.parse(data);
+}
+
+/** Whether a string is shaped like base64, as RSA ciphertext must be. */
+export function isBase64Encoded(value: string): boolean {
+  return base64Regex.test(value);
 }

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { View, Modal, StyleSheet, TextInput, Pressable, Text } from 'react-native';
+import { View, StyleSheet, TextInput, Pressable, Text } from 'react-native';
 import globalStyles from './Core/GlobalStyles';
 import { AListItem } from './Core/DataModel';
+import BottomDrawer from './BottomDrawer';
 
 const AddItemModal = (props: {
   item?: AListItem | null;
@@ -31,77 +32,50 @@ const AddItemModal = (props: {
   };
 
   return (
-    <Modal
+    <BottomDrawer
       testID="AddItemModal"
-      animationType="slide"
-      transparent={true}
       visible={props.visible}
       onRequestClose={() => {
         props.hideModal();
       }}
     >
-      <View style={styles.centeredView}>
-        <View style={styles.modalView}>
-          <TextInput
-            value={name}
-            onChangeText={(text) => setName(text)}
-            style={styles.input}
-            placeholder="Name"
-            placeholderTextColor="#6e6e6e"
-          />
-          <TextInput
-            value={value}
-            onChangeText={(text) => setValue(text)}
-            style={styles.input}
-            placeholder="Value"
-            placeholderTextColor="#6e6e6e"
-          />
-          <View style={{ flexDirection: 'row' }}>
-            <Pressable
-              style={[globalStyles.button, globalStyles.button.primary.main]}
-              onPress={handleSave}
-            >
-              <Text style={globalStyles.button.text.default}>Save</Text>
-              {/* <Button title="Save" onPress={handleSave} /> */}
-            </Pressable>
-            <Pressable
-              style={[globalStyles.button, globalStyles.button.error.main]}
-              onPress={() => {
-                setName('');
-                setValue('');
-                props.hideModal();
-              }}
-            >
-              <Text style={globalStyles.button.text.default}>Cancel</Text>
-            </Pressable>
-          </View>
-        </View>
+      <TextInput
+        value={name}
+        onChangeText={(text) => setName(text)}
+        style={styles.input}
+        placeholder="Name"
+        placeholderTextColor="#6e6e6e"
+      />
+      <TextInput
+        value={value}
+        onChangeText={(text) => setValue(text)}
+        style={styles.input}
+        placeholder="Value"
+        placeholderTextColor="#6e6e6e"
+      />
+      <View style={{ flexDirection: 'row' }}>
+        <Pressable
+          style={[globalStyles.button, globalStyles.button.primary.main]}
+          onPress={handleSave}
+        >
+          <Text style={globalStyles.button.text.default}>Save</Text>
+        </Pressable>
+        <Pressable
+          style={[globalStyles.button, globalStyles.button.error.main]}
+          onPress={() => {
+            setName('');
+            setValue('');
+            props.hideModal();
+          }}
+        >
+          <Text style={globalStyles.button.text.default}>Cancel</Text>
+        </Pressable>
       </View>
-    </Modal>
+    </BottomDrawer>
   );
 };
 
 const styles = StyleSheet.create({
-  centeredView: {
-    flex: 1,
-    justifyContent: 'center',
-    marginTop: 22,
-  },
-  modalView: {
-    margin: 20,
-    backgroundColor: 'white',
-    borderRadius: 20,
-    padding: 35,
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: {
-      width: 0,
-      height: 2,
-    },
-    shadowOpacity: 0.25,
-    shadowRadius: 4,
-    elevation: 5,
-  },
   input: {
     marginBottom: 10,
     alignSelf: 'stretch',

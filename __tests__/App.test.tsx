@@ -3,6 +3,13 @@ import React from 'react';
 import { render, act } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+// Mock expo-clipboard before importing App: the recovery-key display
+// copies to the clipboard, and the real module needs native code.
+jest.mock('expo-clipboard', () => ({
+  setStringAsync: jest.fn().mockResolvedValue(undefined),
+  getStringAsync: jest.fn().mockResolvedValue(''),
+}));
+
 // Mock Ionicons before importing App
 jest.mock('@expo/vector-icons/Ionicons', () => {
   return function MockIonicons() {

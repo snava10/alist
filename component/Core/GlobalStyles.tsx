@@ -78,25 +78,36 @@ const buttonVariantStyles = {
 
 const globalStyles = StyleSheet.create({
   button: buttonBaseStyles.button,
-  modalViewCentered: {
+  drawerBackdrop: {
     flex: 1,
-    justifyContent: 'center',
-    marginTop: 22,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
   },
-  modalView: {
-    margin: 20,
+  drawerSheet: {
     backgroundColor: 'white',
-    borderRadius: 20,
-    padding: 35,
-    alignItems: 'center',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 32,
+    height: '80%',
+    overflow: 'hidden',
     shadowColor: '#000',
     shadowOffset: {
       width: 0,
-      height: 2,
+      height: -2,
     },
     shadowOpacity: 0.25,
     shadowRadius: 4,
     elevation: 5,
+  },
+  drawerHandle: {
+    width: 40,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: '#d1d1d6',
+    alignSelf: 'center',
+    marginBottom: 16,
   },
   profileBannerContainer: {
     backgroundColor: '#fff',

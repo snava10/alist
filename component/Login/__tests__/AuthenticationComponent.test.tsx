@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react-native';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react-native';
 import AuthenticationComponent, { AuthenticationComponentProps } from '../AuthenticationComponent';
 
 jest.mock('../FacebookLogin', () => {
@@ -149,6 +149,26 @@ describe('AuthenticationComponent', () => {
     expect(toJSON()).toBeTruthy();
   });
 
+  it('renders email and password login when enabled', () => {
+    const props = {
+      ...defaultProps,
+      authProviders: { ...defaultProps.authProviders, emailAndPassword: true },
+    };
+    render(<AuthenticationComponent {...props} />);
+    expect(screen.getByPlaceholderText('Email')).toBeTruthy();
+    expect(screen.getByText('Sign in with email')).toBeTruthy();
+  });
+
+  it('does not render email and password login when disabled', () => {
+    const props = {
+      ...defaultProps,
+      authProviders: { ...defaultProps.authProviders, emailAndPassword: false },
+    };
+    render(<AuthenticationComponent {...props} />);
+    expect(screen.queryByPlaceholderText('Email')).toBeNull();
+    expect(screen.queryByText('Sign in with email')).toBeNull();
+  });
+
   it('component receives all required callbacks', () => {
     const { toJSON } = render(<AuthenticationComponent {...defaultProps} />);
     expect(toJSON()).toBeTruthy();
@@ -174,6 +194,23 @@ describe('AuthenticationComponent', () => {
 
     fireEvent.press(screen.getByText('Continue anonymous'));
     expect(mockAnonymousFn).toHaveBeenCalled();
+  });
+
+  it('shows an error and stays logged out when anonymous sign-in fails', async () => {
+    mockAnonymousFn.mockRejectedValue(new Error('Failed to connect'));
+    render(<AuthenticationComponent {...defaultProps} />);
+
+    await act(async () => {
+      fireEvent.press(screen.getByText('Continue anonymous'));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('anonymous-sign-in-error')).toHaveTextContent(
+        "Couldn't continue anonymously. Check your connection and try again."
+      );
+    });
+    expect(screen.queryByText('Log Out')).toBeNull();
+    expect(screen.getByText('Continue anonymous')).toBeTruthy();
   });
 
   it('handles different configurations', () => {
