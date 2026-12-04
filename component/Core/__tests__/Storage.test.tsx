@@ -402,8 +402,8 @@ describe('Storage', () => {
         'alist-backup.csv',
         'text/csv'
       );
-      // csvRaw as built by exportToCSV: ['Name', 'Value'] joined with '\n'.
-      expect(file?.write).toHaveBeenCalledWith('Name\nValue\nsecret,secret-value');
+      // csvRaw as built by exportToCSV: ['Name, Value'] joined with '\n'.
+      expect(file?.write).toHaveBeenCalledWith('Name,Value\nsecret,secret-value');
       expect(file?.write).not.toHaveBeenCalledWith(expect.stringContaining(encryptedValue));
     });
 
@@ -425,7 +425,7 @@ describe('Storage', () => {
       expect(mockFileInstances).toHaveLength(1);
       const file = mockFileInstances[0];
       expect(file?.uri).toBe('file:///mock-picked/alist-backup.csv');
-      expect(file?.write).toHaveBeenCalledWith('Name\nValue\nlegacy,plain-value');
+      expect(file?.write).toHaveBeenCalledWith('Name,Value\nlegacy,plain-value');
       expect(file?.write).not.toHaveBeenCalledWith(
         expect.stringContaining(Buffer.from('plain-value').toString('base64'))
       );
@@ -447,7 +447,7 @@ describe('Storage', () => {
 
       expect(uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances[0]?.uri).toBe('file:///mock-picked/alist-backup.csv');
-      expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name\nValue\nlegacy,plain-value');
+      expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name,Value\nlegacy,plain-value');
     });
 
     it('writes decoded plaintext for base64-only items flagged encrypted:true', async () => {
@@ -464,7 +464,7 @@ describe('Storage', () => {
 
       expect(uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances[0]?.uri).toBe('file:///mock-picked/alist-backup.csv');
-      expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name\nValue\nlegacy,plain-value');
+      expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name,Value\nlegacy,plain-value');
       expect(mockFileInstances[0]?.write).not.toHaveBeenCalledWith(
         expect.stringContaining(encodedValue)
       );
@@ -476,7 +476,7 @@ describe('Storage', () => {
       expect(uri).toBe('file:///mock-picked/alist-backup.csv');
       expect(mockFileInstances).toHaveLength(1);
       expect(mockFileInstances[0]?.uri).toBe('file:///mock-picked/alist-backup.csv');
-      expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name\nValue');
+      expect(mockFileInstances[0]?.write).toHaveBeenCalledWith('Name,Value');
     });
 
     it('creates another file instead of overwriting the first export in the picked folder', async () => {
@@ -497,7 +497,7 @@ describe('Storage', () => {
       for (const file of mockFileInstances) {
         expect(file.create).not.toHaveBeenCalled();
         expect(file.write).toHaveBeenCalledTimes(1);
-        expect(file.write).toHaveBeenCalledWith('Name\nValue\nitem1,one');
+        expect(file.write).toHaveBeenCalledWith('Name,Value\nitem1,one');
       }
     });
 
