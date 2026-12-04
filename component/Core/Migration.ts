@@ -2,7 +2,7 @@ import { LegacySourceItem, MigrationReport, VaultItem, VaultItemDocument } from 
 
 export type { LegacySourceItem, LegacySourceKind } from './DataModel';
 import { isBase64Encoded, validateLegacyFirestoreItem, validateLegacyLocalItem } from './Contracts';
-import { decrypt as decryptLegacyValueReal, hasLegacyKeyPair } from './LegacyCrypto';
+import { decodeBase64, decrypt as decryptLegacyValueReal, hasLegacyKeyPair } from './LegacyCrypto';
 import {
   getVaultItemDocument as getVaultItemDocumentReal,
   listLegacySources as listLegacySourcesReal,
@@ -79,6 +79,26 @@ function requireVaultKey(vaultKey: Uint8Array | null | undefined): void {
   if (!(vaultKey instanceof Uint8Array) || vaultKey.length !== VAULT_KEY_LENGTH) {
     throw new VaultLockedError();
   }
+}
+
+/**
+ * Smallest RSA ciphertext this app ever produced, in bytes: a 512-bit
+ * test keypair. Production keys were 1024-bit (LegacyCrypto) and
+ * 2048-bit (the original Security.ts). A base64 value decoding to
+ * fewer bytes cannot be RSA ciphertext under any of them, so a
+ * flag-less Firestore document holding one is the pre-flag
+ * base64-plaintext shape: short base64 values with no `encrypted`
+ * flag, as seen in production logs. Decode those as plaintext
+ * instead of sending them to RSA decryption, which would quarantine
+ * readable data. Plausible ciphertext (at least this many bytes)
+ * still takes the RSA path and is never guess-decoded.
+ */
+const MIN_RSA_CIPHERTEXT_BYTES = 64;
+
+/** Decoded byte length of a base64-shaped string, from its length. */
+function base64DecodedByteLength(value: string): number {
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  return Math.floor((value.length * 3) / 4) - padding;
 }
 
 /** Field paths from a Zod validation error, if any. Field names only. */
@@ -158,11 +178,29 @@ async function migrateOneSource(
   // Plaintext stays plaintext. RSA ciphertext must be base64-shaped,
   // and must decrypt with this device's keys. A document without the
   // encrypted flag takes the ciphertext path only when its value is
-  // base64-shaped: a value that is not base64-shaped cannot be RSA
-  // ciphertext, so it is plaintext left over from before the flag
-  // existed. A local entry without the flag is likewise plaintext.
+  // base64-shaped and long enough to be ciphertext: a value that is
+  // not base64-shaped cannot be RSA ciphertext, so it is plaintext
+  // left over from before the flag existed, and a short base64 value
+  // cannot be ciphertext either, so it is the pre-flag base64
+  // plaintext shape and is decoded below. A local entry without the
+  // flag is likewise plaintext, never base64-decoded: local values
+  // were stored as-is.
   let value: string;
-  if (parsed.encrypted === false) {
+  if (
+    parsed.encrypted !== true &&
+    source.kind === 'firestore' &&
+    isBase64Encoded(parsed.value) &&
+    base64DecodedByteLength(parsed.value) < MIN_RSA_CIPHERTEXT_BYTES
+  ) {
+    // Short base64, no RSA flag: plain base64 plaintext. A payload
+    // that decodes to non-UTF-8 bytes keeps its stored form, as the
+    // old read path did, rather than failing the run.
+    try {
+      value = decodeBase64(parsed.value);
+    } catch {
+      value = parsed.value;
+    }
+  } else if (parsed.encrypted === false) {
     value = parsed.value;
   } else if (
     parsed.encrypted === undefined &&

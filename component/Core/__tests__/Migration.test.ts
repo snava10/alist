@@ -322,7 +322,11 @@ describe('migrateLegacyItems with a fake store', () => {
     );
   });
 
-  it('treats a flag-less base64-shaped value as ciphertext, not plaintext', async () => {
+  it('decodes a short flag-less base64-shaped value as plain base64, not ciphertext', async () => {
+    // Pre-flag documents stored plain values base64-encoded (see the
+    // production logs behind the master decoding fix). At 14 decoded
+    // bytes this cannot be RSA ciphertext under any key size used,
+    // so it migrates as the decoded plaintext.
     const record = plaintextRecord(
       'shaped',
       Buffer.from('not-ciphertext').toString('base64'),
@@ -332,6 +336,93 @@ describe('migrateLegacyItems with a fake store', () => {
     delete record.encrypted;
     const { deps, store, removedLegacy } = makeFakeDeps([
       firestoreSource(legacyDocId(USER_ID, 'shaped'), record),
+    ]);
+    const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+    expect(report.migrated).toBe(1);
+    expect(report.quarantined).toBe(0);
+    expect(report.pending).toBe(0);
+    assertAccounting(report);
+    expect(store.size).toBe(1);
+    expect([...store.values()].map((doc) => decryptVaultItem(vaultKey, doc).value)).toEqual([
+      'not-ciphertext',
+    ]);
+    expect(removedLegacy).toEqual([legacyDocId(USER_ID, 'shaped')]);
+  });
+
+  it('decodes a short base64 value flagged encrypted:false', async () => {
+    const record = plaintextRecord(
+      'legacy',
+      Buffer.from('plain-value').toString('base64'),
+      USER_ID,
+      100
+    );
+    const { deps, store } = makeFakeDeps([firestoreSource(legacyDocId(USER_ID, 'legacy'), record)]);
+    const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+    expect(report.migrated).toBe(1);
+    expect([...store.values()].map((doc) => decryptVaultItem(vaultKey, doc).value)).toEqual([
+      'plain-value',
+    ]);
+  });
+
+  it('decodes a flag-less base64 value of 63 decoded bytes and quarantines one of 64', async () => {
+    // The RSA-ciphertext floor is 64 decoded bytes (512-bit key).
+    // 63 bytes cannot be ciphertext and decode as plaintext; 64
+    // bytes take the RSA path and quarantine when decryption fails.
+    const shortRecord = plaintextRecord(
+      'short63',
+      Buffer.from('a'.repeat(63)).toString('base64'),
+      USER_ID,
+      100
+    );
+    delete shortRecord.encrypted;
+    const longRecord = plaintextRecord(
+      'long64',
+      Buffer.from('a'.repeat(64)).toString('base64'),
+      USER_ID,
+      100
+    );
+    delete longRecord.encrypted;
+    const { deps, store } = makeFakeDeps([
+      firestoreSource(legacyDocId(USER_ID, 'short63'), shortRecord),
+      firestoreSource(legacyDocId(USER_ID, 'long64'), longRecord),
+    ]);
+    const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+    expect(report.migrated).toBe(1);
+    expect(report.quarantined).toBe(1);
+    expect(report.quarantinedItems[0]?.reason).toBe('undecryptable');
+    expect([...store.values()].map((doc) => decryptVaultItem(vaultKey, doc).value)).toEqual([
+      'a'.repeat(63),
+    ]);
+  });
+
+  it('does not base64-decode local entries, even when the value is base64-shaped', async () => {
+    const stored = Buffer.from('local-secret').toString('base64');
+    const { deps, store } = makeFakeDeps([
+      localSource(
+        '_ali_local',
+        JSON.stringify({ name: 'local', value: stored, timestamp: 100, userId: USER_ID })
+      ),
+    ]);
+    const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
+    expect(report.migrated).toBe(1);
+    expect([...store.values()].map((doc) => decryptVaultItem(vaultKey, doc).value)).toEqual([
+      stored,
+    ]);
+  });
+
+  it('still treats a long flag-less base64-shaped value as RSA ciphertext', async () => {
+    // 100 decoded bytes is at least 512-bit ciphertext size, so it
+    // takes the RSA path and quarantines when decryption fails —
+    // never guess-decoded as plaintext.
+    const record = plaintextRecord(
+      'long-shaped',
+      Buffer.from('x'.repeat(100)).toString('base64'),
+      USER_ID,
+      100
+    );
+    delete record.encrypted;
+    const { deps, store, removedLegacy } = makeFakeDeps([
+      firestoreSource(legacyDocId(USER_ID, 'long-shaped'), record),
     ]);
     const report = await migrateLegacyItems(USER_ID, vaultKey, deps);
     expect(report.migrated).toBe(0);

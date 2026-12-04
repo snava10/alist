@@ -59,7 +59,7 @@ export default function AuthenticationComponent({
   };
 
   return _isLoggedIn ? (
-    <View style={{ flex: 1 }}>
+    <View style={styles.authContainer}>
       <View style={styles.child_view}>
         <Pressable
           style={[globalStyles.button, globalStyles.button.primary.outlined]}
@@ -70,7 +70,7 @@ export default function AuthenticationComponent({
       </View>
     </View>
   ) : (
-    <View style={{ flex: 1 }}>
+    <View style={styles.authContainer}>
       <View style={styles.child_view}>
         {authProviders.facebook ? <FacebookLogin></FacebookLogin> : <></>}
         {authProviders.google ? <GoogleLogin callbackFn={successCallbackFn}></GoogleLogin> : <></>}
@@ -132,8 +132,11 @@ export default function AuthenticationComponent({
 }
 
 const styles = StyleSheet.create({
+  authContainer: {
+    alignItems: 'center',
+    gap: 12,
+  },
   child_view: {
-    flex: 1,
     justifyContent: 'center',
     alignSelf: 'center',
   },

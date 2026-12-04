@@ -27,6 +27,7 @@ module.exports = {
     'expo-local-authentication': '<rootDir>/__mocks__/expo-local-authentication.js',
     'expo-device': '<rootDir>/__mocks__/expo-device.js',
     'react-native-quick-crypto': '<rootDir>/__mocks__/react-native-quick-crypto.js',
+    'expo-file-system': '<rootDir>/__mocks__/expo-file-system.js',
   },
   transformIgnorePatterns: [
     'node_modules/(?!(react-native|@react-native|@react-navigation|expo|@expo|@noble|expo-secure-store|expo-modules-core|react-native-vector-icons|@react-native-firebase)/)',
