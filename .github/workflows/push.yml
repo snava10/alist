@@ -4,13 +4,9 @@ on:
   push:
     branches:
       - master
-      - main
-      - export-to-csv
   pull_request:
     branches:
       - master
-      - main
-      - export-to-csv
 
 permissions:
   pull-requests: write
