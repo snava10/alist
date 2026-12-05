@@ -4,7 +4,7 @@ import AuthenticationComponent from './Login/AuthenticationComponent';
 import { View, Text, Pressable } from 'react-native';
 import globalStyles from './Core/GlobalStyles';
 import { BackupCadence, HomeTabParamList } from './Core/DataModel';
-import Ionicons from '@expo/vector-icons/Ionicons';
+import { Ionicons } from '@react-native-vector-icons/ionicons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ConfirmationModal from './ConfirmationModal';
 import { FirebaseAuthTypes } from '@react-native-firebase/auth';
