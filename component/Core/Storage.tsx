@@ -1,6 +1,5 @@
 import { BackupCadence, MembershipType, UserSettings, AListItem } from './DataModel';
 import firestore from '@react-native-firebase/firestore';
-import { EXPO_PUBLIC_FIREBASE_EMULATOR } from '@env';
 import auth from '@react-native-firebase/auth';
 import { Platform } from 'react-native';
 import { decodeBase64, decrypt, encrypt } from './Security';
@@ -68,7 +67,8 @@ export type StorageFirestore = {
 
 function createFirestoreClient(): StorageFirestore {
   const client = firestore() as StorageFirestore;
-  if (EXPO_PUBLIC_FIREBASE_EMULATOR === 'true' && client.useEmulator) {
+  console.log(process.env.EXPO_PUBLIC_FIREBASE_EMULATOR);
+  if (process.env.EXPO_PUBLIC_FIREBASE_EMULATOR === 'true' && client.useEmulator) {
     console.debug('Connecting to firebase emulator');
     if (Platform.OS === 'android') {
       console.debug('Operating System ', Platform.OS);
