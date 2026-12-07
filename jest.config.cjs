@@ -1,5 +1,5 @@
 module.exports = {
-  preset: 'react-native',
+  preset: '@react-native/jest-preset',
   testEnvironment: 'node',
   setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
   testMatch: ['**/__tests__/**/*.ts?(x)', '**/?(*.)+(spec|test).ts?(x)'],
@@ -20,7 +20,8 @@ module.exports = {
   },
   testPathIgnorePatterns: ['/node_modules/', '/android/', '/ios/'],
   moduleNameMapper: {
-    '@react-native-vector-icons/ionicons': '<rootDir>/__mocks__/@react-native-vector-icons/ionicons.js',
+    '@react-native-vector-icons/ionicons':
+      '<rootDir>/__mocks__/@react-native-vector-icons/ionicons.js',
     'expo-secure-store': '<rootDir>/__mocks__/expo-secure-store.js',
     'expo-file-system': '<rootDir>/__mocks__/expo-file-system.js',
   },
